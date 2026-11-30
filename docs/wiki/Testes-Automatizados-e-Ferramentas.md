@@ -30,6 +30,8 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `database-error-diagnostics.test.ts` | Log seguro de falhas do banco (sem URI, usuário ou senha)                         |
 | `log-safety.test.ts`                 | Senhas demonstrativas nunca exibidas; erros inesperados sem dados em produção     |
 | `persistence-documentation.test.ts`  | A documentação diferencia o Atlas persistente do banco em memória local           |
+| `rate-limit.test.ts`                 | Limitador: limites, espera da conta, modos, orçamento de tempo, disjuntor         |
+| `rate-limit-upstash.test.ts`         | Configuração do Upstash e adaptador com cliente simulado                          |
 
 ### Integração (`backend/tests/integration/`)
 
@@ -44,6 +46,8 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `vercel-handler.test.ts`                 | Função serverless: rotas, Swagger e catálogo                                   |
 | `vercel-handler-unavailable.test.ts`     | Resposta `503` com log seguro quando o banco está indisponível                 |
 | `database-setup-failures.test.ts`        | Falhas reais de autenticação e permissão com MongoDB protegido por senha       |
+| `rate-limit-auth.test.ts`                | Limitador no login e no cadastro: `429`, `Retry-After`, resposta genérica      |
+| `rate-limit-redis.test.ts`               | Limitador com Redis real (só no CI): atomicidade, expiração, concorrência      |
 
 Exemplo de verificação de concorrência (trecho de `investigation-access-and-rules.test.ts`): oito
 requisições simultâneas para iniciar a mesma missão devem criar uma única tentativa.
@@ -56,11 +60,13 @@ expect(statuses.every((status) => status === 201 || status === 409)).toBe(true);
 
 ## Frontend (`frontend/src/utils/`)
 
-| Arquivo              | Foco                                                                |
-| -------------------- | ------------------------------------------------------------------- |
-| `validation.test.ts` | As mesmas regras de cadastro do backend, para avisar antes do envio |
-| `session.test.ts`    | Regras de expiração da sessão no navegador                          |
-| `redirect.test.ts`   | Destino após o login aceita só caminhos internos do site            |
+| Arquivo               | Foco                                                                 |
+| --------------------- | -------------------------------------------------------------------- |
+| `validation.test.ts`  | As mesmas regras de cadastro do backend, para avisar antes do envio  |
+| `session.test.ts`     | Regras de expiração da sessão no navegador                           |
+| `redirect.test.ts`    | Destino após o login aceita só caminhos internos do site             |
+| `retry-after.test.ts` | Leitura do `Retry-After` (segundos ou data HTTP) e tempo por extenso |
+| `api/client.test.ts`  | Erro `429` com o tempo de espera para a interface                    |
 
 ## Ponta a ponta (Playwright)
 
@@ -80,6 +86,7 @@ com `npm run dev`.
 | `investigation-feedback.spec.ts` | Notificações de 4 s: posição, substituição, região viva, teclado                   |
 | `abandon-confirmation.spec.ts`   | Cancelar o abandono (botão ou Esc) não envia nada; confirmar encerra a tentativa   |
 | `solution-reveal.spec.ts`        | Relatório lacrado com 0 ponto e revelado com 50 e 100 pontos                       |
+| `rate-limit-ui.spec.ts`          | Aviso acessível de `429` no login e no cadastro, sem envio durante a espera        |
 
 Exemplo de espera por condição (trecho de `investigation-feedback.spec.ts`): o teste mede a
 posição da notificação só depois que a animação de entrada termina, em vez de esperar um tempo fixo.
