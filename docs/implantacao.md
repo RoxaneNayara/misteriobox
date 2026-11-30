@@ -308,6 +308,47 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 | 6   | Partida a frio (conexão + carga do catálogo) dentro de `maxDuration`         | primeira requisição após um deploy; logs da função                                                                                                                  | aumentar `maxDuration` ou pré-carregar o catálogo (2.5)                     |
 | 7   | Isolamento Preview × Production                                              | logs mostram o banco conectado (`[database] … /misteriobox-preview`)                                                                                                | a API recusa iniciar com nome de banco incompatível (3.2)                   |
 
+## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
+
+**Estado:** implementado e **desativado** (`RATE_LIMIT_MODE=off`, padrão). Nada muda em produção
+enquanto não houver armazenamento compartilhado e aprovação explícita.
+
+| Endpoint | Chave                  | Limite inicial                                       | O que conta                        |
+| -------- | ---------------------- | ---------------------------------------------------- | ---------------------------------- |
+| Login    | IP                     | 60 tentativas / 5 min                                | Todas as tentativas                |
+| Login    | IP                     | 30 falhas / 15 min                                   | Falhas                             |
+| Login    | Conta (HMAC do e-mail) | 10 falhas / 15 min → espera de 30 s entre tentativas | Falhas; zera no login bem-sucedido |
+| Cadastro | IP                     | 40 / 10 min e 100 / 24 h                             | Todas as tentativas                |
+| Cadastro | E-mail (HMAC)          | 5 / 1 h                                              | Todas as tentativas                |
+
+- **Sem bloqueio rígido por conta:** ao atingir o limite de falhas, a conta aceita uma tentativa a
+  cada 30 s, vinda de qualquer IP. Um atacante não consegue impedir o jogador legítimo de entrar por
+  mais que alguns segundos.
+- **Resposta:** `429 RATE_LIMITED`, mensagem genérica e `Retry-After`, sem indicar qual limite foi
+  atingido; e-mails inexistentes recebem o mesmo tratamento.
+- **IP:** na Vercel, `x-vercel-forwarded-for` (a Vercel sobrescreve o IP encaminhado e não repassa
+  valores do cliente); fora dela, o endereço da conexão. `trust proxy` não é ativado. IPv6 é agrupado
+  por `/64`.
+- **Chaves:** HMAC-SHA256 com `RATE_LIMIT_KEY_SECRET` (segredo próprio) e prefixo por ambiente
+  (`mb:production:`, `mb:preview:`, `mb:local:`). Nenhum e-mail ou IP é gravado ou registrado em texto.
+- **Falhas:** tempo limite de 800 ms; em falha ou atraso, a requisição segue (_fail-open_) e o log
+  registra só o tipo e o código do erro. Métricas no processo: verificações, recusas, bloqueios
+  simulados (modo `log`) e falhas do armazenamento.
+- **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
+  testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
+  limitador ativo, porque não protege várias instâncias serverless.
+
+**Consumo previsto do armazenamento compartilhado** (para a etapa do Upstash; números a confirmar
+com o adaptador real): operações do limitador por requisição — login 5 (falha) ou 5 (sucesso),
+cadastro 3. Com contadores de janela fixa em script único (`EVAL` com `INCR`/`PEXPIRE`), o Upstash
+cobra os comandos internos do script (2 a 3 por incremento). Estimativa: até ~13 comandos por login
+e ~9 por cadastro. O plano gratuito tem **500 mil comandos/mês** (cerca de 38 mil logins com falha
+ou 55 mil cadastros); acima disso, o limitador entra em _fail-open_ e o jogo continua disponível.
+
+**Ativação (etapa futura, com aprovação):** armazenamento compartilhado configurado →
+`RATE_LIMIT_MODE=log` (observação) → ajuste dos limites → `enforce`. **Rollback:**
+`RATE_LIMIT_MODE=off` + novo deploy, ou Instant Rollback da Vercel.
+
 ## 8. Segurança — verificações antes da publicação
 
 - [x] Nenhuma credencial real no repositório nem no histórico do Git (varredura de padrões de

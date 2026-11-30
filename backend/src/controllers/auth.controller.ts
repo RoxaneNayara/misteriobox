@@ -1,5 +1,7 @@
 import type { Request, Response } from 'express';
+import { AppError } from '../errors/app-error';
 import { requireSessionAuthTime, requireUserId } from '../middlewares/authenticate';
+import { recordLoginOutcome } from '../security/rate-limit';
 import { authService } from '../services/auth.service';
 import { sendSuccess } from '../utils/http-response';
 
@@ -10,7 +12,17 @@ export const authController = {
   },
 
   async login(request: Request, response: Response): Promise<void> {
-    const session = await authService.login(request.body);
+    let session;
+    try {
+      session = await authService.login(request.body);
+    } catch (error) {
+      // Issue #41: credenciais incorretas contam como falha para o limitador (se ativo).
+      if (error instanceof AppError && error.code === 'INVALID_CREDENTIALS') {
+        await recordLoginOutcome(request, response, false);
+      }
+      throw error;
+    }
+    await recordLoginOutcome(request, response, true);
     sendSuccess(response, session);
   },
 

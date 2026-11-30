@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { loadRateLimitConfig } from '../security/rate-limit/config';
 
 type EnvSource = Record<string, string | undefined>;
 
@@ -119,6 +120,8 @@ export function loadEnv(source: EnvSource = process.env) {
     mongodbDbName: readStringFrom(source, 'MONGODB_DB_NAME') ?? 'misteriobox',
     /** Usuários demonstrativos: padrão ligado só localmente; sempre desligado se publicado. */
     seedDemoUsers: deployed ? false : (readBooleanFrom(source, 'SEED_DEMO_USERS') ?? true),
+    /** Limitador de tentativas de login e cadastro (Issue #41); desativado por padrão. */
+    rateLimit: loadRateLimitConfig(source, deployed),
   } as const;
 }
 

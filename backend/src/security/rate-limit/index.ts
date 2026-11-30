@@ -1,0 +1,85 @@
+import type { NextFunction, Request, Response } from 'express';
+import { env } from '../../config/env';
+import { HttpErrors } from '../../errors/app-error';
+import { clientIp } from './client-ip';
+import { RateLimiter, type RateLimitDecision } from './limiter';
+import { MemoryRateLimitStore } from './store';
+
+/**
+ * Proteção contra tentativas repetidas no login e no cadastro (Issue #41).
+ * Desativada por padrão (`RATE_LIMIT_MODE=off`): os middlewares apenas seguem adiante.
+ */
+let current = new RateLimiter(env.rateLimit, new MemoryRateLimitStore());
+
+export function currentRateLimiter(): RateLimiter {
+  return current;
+}
+
+/** Substitui o limitador (uso exclusivo em testes). */
+export function setRateLimiter(limiter: RateLimiter): void {
+  current = limiter;
+}
+
+function ipOf(request: Request, response: Response, limiter: RateLimiter): string {
+  const known = response.locals.rateLimitIp as string | undefined;
+  if (known) return known;
+  const ip = clientIp(request, limiter.config.trustVercelHeader);
+  response.locals.rateLimitIp = ip;
+  return ip;
+}
+
+/** Recusa com 429, mensagem genérica e `Retry-After`, sem indicar qual limite foi atingido. */
+function enforce(response: Response, decision: RateLimitDecision): void {
+  if (decision.allowed) return;
+  response.setHeader('Retry-After', String(decision.retryAfterSeconds));
+  throw HttpErrors.tooManyRequests();
+}
+
+/** Antes da validação e do bcrypt: tentativas e falhas por IP. */
+export async function loginRequestGuard(request: Request, response: Response, next: NextFunction) {
+  const limiter = current;
+  if (!limiter.enabled) return next();
+  enforce(response, await limiter.checkLoginRequest(ipOf(request, response, limiter)));
+  next();
+}
+
+/** Depois da validação (e-mail normalizado) e antes do bcrypt: falhas por conta. */
+export async function loginAccountGuard(request: Request, response: Response, next: NextFunction) {
+  const limiter = current;
+  if (!limiter.enabled) return next();
+  enforce(response, await limiter.checkLoginAccount(String(request.body.email)));
+  next();
+}
+
+/** Resultado do login: falha conta para IP e conta; sucesso zera os contadores da conta. */
+export async function recordLoginOutcome(
+  request: Request,
+  response: Response,
+  succeeded: boolean,
+): Promise<void> {
+  const limiter = current;
+  if (!limiter.enabled) return;
+  const email = String(request.body.email);
+  if (succeeded) await limiter.recordLoginSuccess(email);
+  else await limiter.recordLoginFailure(ipOf(request, response, limiter), email);
+}
+
+/** Antes da validação e do bcrypt: cadastros por IP (janela curta e diária). */
+export async function registerRequestGuard(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  const limiter = current;
+  if (!limiter.enabled) return next();
+  enforce(response, await limiter.checkRegisterRequest(ipOf(request, response, limiter)));
+  next();
+}
+
+/** Depois da validação: tentativas de cadastro com o mesmo e-mail. */
+export async function registerEmailGuard(request: Request, response: Response, next: NextFunction) {
+  const limiter = current;
+  if (!limiter.enabled) return next();
+  enforce(response, await limiter.checkRegisterEmail(String(request.body.email)));
+  next();
+}
