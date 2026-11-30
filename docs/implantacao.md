@@ -354,10 +354,54 @@ as variáveis abaixo cadastradas pela responsável.
   (`RATE_LIMIT_CIRCUIT_OPEN_SECONDS`), para que requisições seguintes não esperem de novo enquanto o
   armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
   requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
-  do armazenamento e operações puladas.
+  do armazenamento, operações puladas e aberturas do disjuntor.
 - **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.
+
+### Observabilidade: eventos estruturados e métricas agregadas (risco R2)
+
+Na Vercel Hobby, os logs ficam guardados por **1 hora** e não há Log Drains. As métricas no
+processo valem só para a instância. Por isso, o limitador também grava eventos e contadores diários,
+sempre **sem dados pessoais** (sem e-mail, IP, chave, HMAC, URL ou token).
+
+**Eventos no log** (uma linha por evento: prefixo legível + JSON com `event`):
+
+| `event`           | Quando                                                        | Campos                                                       |
+| ----------------- | ------------------------------------------------------------- | ------------------------------------------------------------ |
+| `simulated_block` | Modo `log`: a tentativa seria recusada                        | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `block`           | Modo `enforce`: tentativa recusada com `429`                  | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `store_failure`   | Falha ou atraso do Redis (uma vez por requisição; fail-open)  | `mode`, `name`, `code`, `circuitOpenSeconds`                 |
+| `circuit_open`    | Disjuntor passa de fechado para aberto (uma vez por abertura) | `mode`, `circuitOpenSeconds`, `storeFailures` (da instância) |
+
+**Contadores diários no Redis** (`RATE_LIMIT_METRICS`): hash `mb:<ambiente>:rl:metrics:AAAA-MM-DD`
+(data UTC), com **retenção de 30 dias** (a expiração é definida na primeira escrita do dia de cada
+instância).
+
+| Nível              | Campos                                                                                                                | Comandos extras (modelo de contagem)                                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `off`              | —                                                                                                                     | 0 (só os logs)                                                                                                                             |
+| `events` (padrão)  | `block:<contador>`, `simulated_block:<contador>`                                                                      | **+1 HINCRBY por decisão de bloqueio** (no máximo 2 por login em modo `log`); **0 no uso normal**                                          |
+| `full`             | os de `events` + `requests:<login\|register>:<faixa>` (`le50`, `le200`, `lt800`, `budget_exhausted`, `store_failure`) | os de `events` + **1 HINCRBY por login ou cadastro concluído**: cadastro 9 → 10 (+11%), login com falha 13 → 14 (+8%), login 9 → 10 (+11%) |
+| todos (exceto off) | —                                                                                                                     | +1 EXPIRE por instância e por dia, na primeira escrita                                                                                     |
+
+Dimensionamento (cota gratuita de 500 mil comandos/mês):
+
+- **`events`:** custa só sob bloqueio. Num ataque, cada requisição recusada já gasta de 5 a 13
+  comandos nos contadores, e o evento soma +1.
+- **`full`:** soma cerca de **+30 mil comandos/mês para cada 1.000 logins ou cadastros por dia**.
+- As faixas medem o tempo gasto pelo limitador na requisição (`limiterMs`). Os limites de 50 e
+  200 ms são **provisórios** e devem ser calibrados com os dados do modo `log` (critério E2).
+
+Os valores vêm do modelo de contagem. O custo de `full` foi conferido contra Redis real no CI. A
+cobrança efetiva deve ser conferida no painel do Upstash (critério E3).
+
+**Falhas do próprio Redis não podem ser registradas nele.** `store_failure` e `circuit_open`
+ficam apenas nos logs e nas métricas da instância. Falhas ao gravar uma métrica são tratadas como
+qualquer falha do armazenamento: fail-open dentro do orçamento de 800 ms e disjuntor.
+
+**Leitura:** `HGETALL mb:production:rl:metrics:AAAA-MM-DD` pelo console do Upstash, ou pela API
+REST com o token **somente leitura** do banco. Nunca cole o token em Issues, PRs ou logs.
 
 ### Armazenamento compartilhado: Upstash Redis
 

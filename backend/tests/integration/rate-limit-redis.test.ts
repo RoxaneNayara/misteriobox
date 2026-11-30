@@ -96,6 +96,14 @@ function countingClient() {
       usage.commands += 1;
       return client.del(...keys);
     },
+    async hincrby(key, field, increment) {
+      usage.commands += 1;
+      return client.hincrby(key, field, increment);
+    },
+    async expire(key, seconds) {
+      usage.commands += 1;
+      return client.expire(key, seconds);
+    },
   };
   return { client: counted, usage };
 }
@@ -113,6 +121,8 @@ function config(overrides: Partial<RateLimitConfig> = {}): RateLimitConfig {
       false,
     ),
     keyPrefix: PREFIX,
+    // Os testes 1–10 e a contagem de comandos medem só os contadores; as métricas (R2) têm teste próprio.
+    metrics: 'off',
     trustVercelHeader: true,
     login: {
       ip: { max: 20, windowSeconds: 60 },
@@ -369,5 +379,49 @@ describe.skipIf(!URL || !TOKEN)('Limitador com Upstash Redis real (emulador REST
         loginSucesso: loginFirst,
       }),
     );
+  });
+
+  it('11. métricas agregadas (R2): HINCRBY no hash diário, expiração de 30 dias e custo medido', async () => {
+    const { limiter, usage } = install({
+      metrics: 'full',
+      mode: 'log',
+      register: {
+        ip: { max: 1, windowSeconds: 600 },
+        ipDaily: { max: 100, windowSeconds: 86400 },
+        email: { max: 50, windowSeconds: 3600 },
+      },
+    });
+    const ip = '203.0.113.211';
+    expect((await register(ip)).status).toBe(201);
+    const afterFirst = usage.commands;
+    expect((await register(ip)).status).toBe(201); // modo log: bloqueio simulado, sem 429
+    const afterSecond = usage.commands;
+
+    const day = new Date().toISOString().slice(0, 10);
+    const key = `${PREFIX}metrics:${day}`;
+    const fields = await raw<string[]>(['HGETALL', key]);
+    const hash = Object.fromEntries(
+      Array.from({ length: fields.length / 2 }, (_, index) => [
+        fields[2 * index],
+        Number(fields[2 * index + 1]),
+      ]),
+    );
+    expect(hash['simulated_block:register-ip']).toBe(1);
+    const latency = Object.entries(hash).filter(([field]) =>
+      field.startsWith('requests:register:'),
+    );
+    expect(latency.reduce((sum, [, count]) => sum + count, 0)).toBe(2);
+    const ttl = await raw<number>(['TTL', key]);
+    expect(ttl).toBeGreaterThan(29 * 24 * 3600);
+    expect(ttl).toBeLessThanOrEqual(30 * 24 * 3600);
+    // Nenhum dado pessoal no nome dos campos.
+    for (const field of Object.keys(hash)) expect(field).toMatch(/^[a-z_]+:[a-z0-9_:-]+$/);
+
+    // Custo medido no Redis real (modelo de contagem): cadastro = 9 comandos dos contadores;
+    // 1º cadastro: + HINCRBY + EXPIRE (1ª escrita do dia nesta instância) = 11;
+    // 2º cadastro com bloqueio simulado: 9 + HINCRBY do bloqueio + HINCRBY da latência = 11.
+    expect(afterFirst).toBe(11);
+    expect(afterSecond - afterFirst).toBe(11);
+    expect(limiter.metrics.storeFailures).toBe(0);
   });
 });

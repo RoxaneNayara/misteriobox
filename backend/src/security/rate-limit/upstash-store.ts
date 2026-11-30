@@ -13,7 +13,8 @@ import type { Clock, CounterState, RateLimitStore } from './store';
  * faturamento real só pode ser confirmado no serviço gerenciado.
  * - `increment`: EVAL + INCR + PEXPIRE (1º da janela) ou EVAL + INCR + PTTL (demais) = 3;
  * - `get`: EVAL + GET (contador inexistente) = 2, ou EVAL + GET + PTTL = 3;
- * - `reset`: DEL = 1.
+ * - `reset`: DEL = 1;
+ * - `incrementMetric` (risco R2): HINCRBY = 1, + EXPIRE = 1 na primeira escrita do dia por instância.
  */
 export const INCREMENT_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
@@ -45,6 +46,8 @@ export interface RedisScriptClient {
     args: TArgs,
   ): Promise<TData>;
   del(...keys: string[]): Promise<number>;
+  hincrby(key: string, field: string, increment: number): Promise<number>;
+  expire(key: string, seconds: number): Promise<number>;
 }
 
 export interface UpstashConnection {
@@ -108,5 +111,10 @@ export class UpstashRateLimitStore implements RateLimitStore {
 
   async reset(key: string): Promise<void> {
     await this.client.del(key);
+  }
+
+  async incrementMetric(key: string, field: string, ttlSeconds?: number): Promise<void> {
+    await this.client.hincrby(key, field, 1);
+    if (ttlSeconds !== undefined) await this.client.expire(key, ttlSeconds);
   }
 }

@@ -215,6 +215,7 @@ describe('Modo log e falhas do armazenamento', () => {
       increment: () => Promise.reject(new Error('indisponível')),
       get: () => Promise.reject(new Error('indisponível')),
       reset: () => Promise.reject(new Error('indisponível')),
+      incrementMetric: () => Promise.reject(new Error('indisponível')),
     };
     const limiter = install({}, down);
     const email = uniqueEmail();
@@ -296,6 +297,7 @@ describe('Tempo limite real com o armazenamento sem resposta', () => {
         calls += 1;
         return new Promise(() => undefined);
       },
+      incrementMetric: () => new Promise(() => undefined),
     };
     install({ timeoutMs: 300, circuitOpenSeconds: 10 }, hanging);
     const email = uniqueEmail();

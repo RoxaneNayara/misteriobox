@@ -30,6 +30,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `database-error-diagnostics.test.ts` | Log seguro de falhas do banco (sem URI, usuário ou senha)                         |
 | `log-safety.test.ts`                 | Senhas demonstrativas nunca exibidas; erros inesperados sem dados em produção     |
 | `persistence-documentation.test.ts`  | A documentação diferencia o Atlas persistente do banco em memória local           |
+| `rate-limit-observability.test.ts`   | Eventos estruturados e métricas diárias do limitador, sem dados pessoais          |
 
 ### Integração (`backend/tests/integration/`)
 

@@ -249,7 +249,7 @@ describe('Cadastro', () => {
 
 describe('Modos e falhas do armazenamento', () => {
   it('off não acessa o armazenamento', async () => {
-    const store = { increment: vi.fn(), get: vi.fn(), reset: vi.fn() };
+    const store = { increment: vi.fn(), get: vi.fn(), reset: vi.fn(), incrementMetric: vi.fn() };
     const limiter = new RateLimiter({ ...testConfig(), mode: 'off' }, store);
     for (let attempt = 1; attempt <= 20; attempt += 1) {
       expect((await limiter.checkLoginRequest('198.51.100.30')).allowed).toBe(true);
@@ -282,6 +282,7 @@ describe('Modos e falhas do armazenamento', () => {
         ),
       get: () => Promise.reject(new Error('falha')),
       reset: () => Promise.reject(new Error('falha')),
+      incrementMetric: () => Promise.reject(new Error('falha')),
     };
     const { limiter, logger } = setup({}, failing);
     expect((await limiter.checkLoginRequest('198.51.100.32')).allowed).toBe(true);
@@ -299,6 +300,7 @@ describe('Modos e falhas do armazenamento', () => {
       increment: () => new Promise(() => undefined),
       get: () => new Promise(() => undefined),
       reset: () => new Promise(() => undefined),
+      incrementMetric: () => new Promise(() => undefined),
     };
     const { limiter, logger } = setup({ timeoutMs: 20 }, slow);
     const started = Date.now();
@@ -319,6 +321,7 @@ describe('Orçamento de tempo por requisição e disjuntor (tempo real)', () => 
       increment: () => wait({ count: 1, resetAt: Date.now() + 60_000 }),
       get: () => wait(null),
       reset: () => wait(undefined),
+      incrementMetric: () => wait(undefined),
     };
   };
 
@@ -364,6 +367,7 @@ describe('Orçamento de tempo por requisição e disjuntor (tempo real)', () => 
       ),
       get: vi.fn(() => Promise.reject(new Error('down'))),
       reset: vi.fn(() => Promise.reject(new Error('down'))),
+      incrementMetric: vi.fn(() => Promise.reject(new Error('down'))),
     };
     const logger = { warn: vi.fn(), error: vi.fn() };
     const limiter = new RateLimiter(
@@ -375,7 +379,8 @@ describe('Orçamento de tempo por requisição e disjuntor (tempo real)', () => 
     );
     expect((await limiter.checkRegisterRequest('198.51.100.42')).allowed).toBe(true);
     const callsAfterFailure = store.increment.mock.calls.length;
-    expect(logger.error).toHaveBeenCalledTimes(1);
+    // R2: uma linha da falha (store_failure) e uma da abertura do disjuntor (circuit_open).
+    expect(logger.error).toHaveBeenCalledTimes(2);
     real += 9_000;
     expect((await limiter.checkRegisterRequest('198.51.100.42')).allowed).toBe(true);
     expect(store.increment.mock.calls.length).toBe(callsAfterFailure);

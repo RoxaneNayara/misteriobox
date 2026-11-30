@@ -1,6 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { describeDatabaseError } from '../../errors/database-errors';
-import type { RateLimitConfig, RateLimitRule } from './config';
+import {
+  RATE_LIMIT_METRICS_RETENTION_DAYS,
+  type RateLimitConfig,
+  type RateLimitRule,
+} from './config';
 import type { Clock, CounterState, RateLimitStore } from './store';
 
 export type RateLimitDecision =
@@ -13,6 +17,24 @@ export type RateLimitDecision =
 export interface RequestBudget {
   deadline: number;
   failed: boolean;
+  /** Tempo gasto pelo limitador nesta requisição (soma das etapas; operações paralelas contam uma vez). */
+  limiterMs: number;
+}
+
+/** Tipo de requisição, para as métricas de latência (`RATE_LIMIT_METRICS=full`). */
+export type RateLimitRequestKind = 'login' | 'register';
+
+/** Faixas de latência do limitador por requisição (limites provisórios; ver E2 no guia). */
+export function latencyBand(limiterMs: number, timeoutMs: number): string {
+  if (limiterMs <= 50) return 'le50';
+  if (limiterMs <= 200) return 'le200';
+  if (limiterMs < timeoutMs) return `lt${timeoutMs}`;
+  return 'budget_exhausted';
+}
+
+/** Data UTC (AAAA-MM-DD) da chave diária de métricas. */
+export function metricsDay(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
 }
 
 export interface RateLimitMetrics {
@@ -26,9 +48,13 @@ export interface RateLimitMetrics {
   storeFailures: number;
   /** Operações puladas por orçamento esgotado, falha anterior na requisição ou disjuntor aberto. */
   skippedOperations: number;
+  /** Aberturas do disjuntor (transição de fechado para aberto). */
+  circuitOpenings: number;
 }
 
 type Logger = Pick<Console, 'warn' | 'error'>;
+
+type BlockEvent = 'block' | 'simulated_block';
 
 const ALLOW: RateLimitDecision = { allowed: true };
 
@@ -54,10 +80,14 @@ export class RateLimiter {
     simulatedBlocks: 0,
     storeFailures: 0,
     skippedOperations: 0,
+    circuitOpenings: 0,
   };
 
   /** Até quando (tempo real) o disjuntor fica aberto após uma falha do armazenamento. */
   private circuitOpenUntil = 0;
+
+  /** Hashes diários de métricas cuja expiração esta instância já definiu. */
+  private readonly expiringMetricKeys = new Set<string>();
 
   /**
    * @param now relógio das janelas de contagem (simulável nos testes)
@@ -73,7 +103,7 @@ export class RateLimiter {
 
   /** Novo orçamento de tempo para uma requisição. */
   startBudget(): RequestBudget {
-    return { deadline: this.realNow() + this.config.timeoutMs, failed: false };
+    return { deadline: this.realNow() + this.config.timeoutMs, failed: false, limiterMs: 0 };
   }
 
   get enabled(): boolean {
@@ -90,101 +120,117 @@ export class RateLimiter {
 
   async checkLoginRequest(ip: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
-    const { ip: ipRule, ipFailures } = this.config.login;
-    const [attempts, failures] = await Promise.all([
-      this.safe(
-        () => this.store.increment(this.key('login-ip', ip), ipRule.windowSeconds * 1000),
-        budget,
-      ),
-      this.safe(() => this.store.get(this.key('login-ip-fail', ip)), budget),
-    ]);
-    return this.decide([
-      this.overLimit('login-ip', attempts, ipRule.max, false),
-      this.overLimit('login-ip-fail', failures, ipFailures.max, true),
-    ]);
+    return this.timed(budget, async () => {
+      const { ip: ipRule, ipFailures } = this.config.login;
+      const [attempts, failures] = await Promise.all([
+        this.safe(
+          () => this.store.increment(this.key('login-ip', ip), ipRule.windowSeconds * 1000),
+          budget,
+        ),
+        this.safe(() => this.store.get(this.key('login-ip-fail', ip)), budget),
+      ]);
+      return this.decide(budget, [
+        this.overLimit('login-ip', attempts, ipRule.max, false),
+        this.overLimit('login-ip-fail', failures, ipFailures.max, true),
+      ]);
+    });
   }
 
   async checkLoginAccount(email: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
-    const account = normalizeEmail(email);
-    const { accountFailures, accountCooldownSeconds } = this.config.login;
-    const failures = await this.safe(
-      () => this.store.get(this.key('login-account-fail', account)),
-      budget,
-    );
-    if (!failures || failures.count < accountFailures.max) return ALLOW;
-    // Limite de falhas atingido: uma tentativa por intervalo, vinda de qualquer origem (sem bloqueio
-    // permanente). Risco residual: sob ataque contínuo, o atacante pode ocupar esses intervalos.
-    const cooldown = await this.safe(
-      () =>
-        this.store.increment(
-          this.key('login-account-cooldown', account),
-          accountCooldownSeconds * 1000,
-        ),
-      budget,
-    );
-    return this.decide([this.overLimit('login-account-cooldown', cooldown, 1, false)]);
+    return this.timed(budget, async () => {
+      const account = normalizeEmail(email);
+      const { accountFailures, accountCooldownSeconds } = this.config.login;
+      const failures = await this.safe(
+        () => this.store.get(this.key('login-account-fail', account)),
+        budget,
+      );
+      if (!failures || failures.count < accountFailures.max) return ALLOW;
+      // Limite de falhas atingido: uma tentativa por intervalo, vinda de qualquer origem (sem bloqueio
+      // permanente). Risco residual: sob ataque contínuo, o atacante pode ocupar esses intervalos.
+      const cooldown = await this.safe(
+        () =>
+          this.store.increment(
+            this.key('login-account-cooldown', account),
+            accountCooldownSeconds * 1000,
+          ),
+        budget,
+      );
+      return this.decide(budget, [this.overLimit('login-account-cooldown', cooldown, 1, false)]);
+    });
   }
 
   async recordLoginFailure(ip: string, email: string, budget = this.startBudget()): Promise<void> {
     if (!this.enabled) return;
-    const { ipFailures, accountFailures } = this.config.login;
-    await Promise.all([
-      this.safe(
-        () => this.store.increment(this.key('login-ip-fail', ip), ipFailures.windowSeconds * 1000),
-        budget,
-      ),
-      this.safe(
-        () =>
-          this.store.increment(
-            this.key('login-account-fail', normalizeEmail(email)),
-            accountFailures.windowSeconds * 1000,
-          ),
-        budget,
-      ),
-    ]);
+    await this.timed(budget, async () => {
+      const { ipFailures, accountFailures } = this.config.login;
+      await Promise.all([
+        this.safe(
+          () =>
+            this.store.increment(this.key('login-ip-fail', ip), ipFailures.windowSeconds * 1000),
+          budget,
+        ),
+        this.safe(
+          () =>
+            this.store.increment(
+              this.key('login-account-fail', normalizeEmail(email)),
+              accountFailures.windowSeconds * 1000,
+            ),
+          budget,
+        ),
+      ]);
+    });
   }
 
   async recordLoginSuccess(email: string, budget = this.startBudget()): Promise<void> {
     if (!this.enabled) return;
-    const account = normalizeEmail(email);
-    await Promise.all([
-      this.safe(() => this.store.reset(this.key('login-account-fail', account)), budget),
-      this.safe(() => this.store.reset(this.key('login-account-cooldown', account)), budget),
-    ]);
+    await this.timed(budget, async () => {
+      const account = normalizeEmail(email);
+      await Promise.all([
+        this.safe(() => this.store.reset(this.key('login-account-fail', account)), budget),
+        this.safe(() => this.store.reset(this.key('login-account-cooldown', account)), budget),
+      ]);
+    });
   }
 
   async checkRegisterRequest(ip: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
-    const { ip: shortRule, ipDaily } = this.config.register;
-    const [short, daily] = await Promise.all([
-      this.safe(
-        () => this.store.increment(this.key('register-ip', ip), shortRule.windowSeconds * 1000),
-        budget,
-      ),
-      this.safe(
-        () => this.store.increment(this.key('register-ip-daily', ip), ipDaily.windowSeconds * 1000),
-        budget,
-      ),
-    ]);
-    return this.decide([
-      this.overLimit('register-ip', short, shortRule.max, false),
-      this.overLimit('register-ip-daily', daily, ipDaily.max, false),
-    ]);
+    return this.timed(budget, async () => {
+      const { ip: shortRule, ipDaily } = this.config.register;
+      const [short, daily] = await Promise.all([
+        this.safe(
+          () => this.store.increment(this.key('register-ip', ip), shortRule.windowSeconds * 1000),
+          budget,
+        ),
+        this.safe(
+          () =>
+            this.store.increment(this.key('register-ip-daily', ip), ipDaily.windowSeconds * 1000),
+          budget,
+        ),
+      ]);
+      return this.decide(budget, [
+        this.overLimit('register-ip', short, shortRule.max, false),
+        this.overLimit('register-ip-daily', daily, ipDaily.max, false),
+      ]);
+    });
   }
 
   async checkRegisterEmail(email: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
-    const { email: emailRule } = this.config.register;
-    const attempts = await this.safe(
-      () =>
-        this.store.increment(
-          this.key('register-email', normalizeEmail(email)),
-          emailRule.windowSeconds * 1000,
-        ),
-      budget,
-    );
-    return this.decide([this.overLimit('register-email', attempts, emailRule.max, false)]);
+    return this.timed(budget, async () => {
+      const { email: emailRule } = this.config.register;
+      const attempts = await this.safe(
+        () =>
+          this.store.increment(
+            this.key('register-email', normalizeEmail(email)),
+            emailRule.windowSeconds * 1000,
+          ),
+        budget,
+      );
+      return this.decide(budget, [
+        this.overLimit('register-email', attempts, emailRule.max, false),
+      ]);
+    });
   }
 
   /**
@@ -204,7 +250,10 @@ export class RateLimiter {
     return { allowed: false, retryAfterSeconds, bucket };
   }
 
-  private decide(decisions: RateLimitDecision[]): RateLimitDecision {
+  private async decide(
+    budget: RequestBudget,
+    decisions: RateLimitDecision[],
+  ): Promise<RateLimitDecision> {
     this.metrics.checks += 1;
     const blocks = decisions.filter(
       (decision): decision is Extract<RateLimitDecision, { allowed: false }> => !decision.allowed,
@@ -213,21 +262,72 @@ export class RateLimiter {
     const strongest = blocks.reduce((a, b) => (b.retryAfterSeconds > a.retryAfterSeconds ? b : a));
     if (this.config.mode === 'log') {
       this.metrics.simulatedBlocks += 1;
-      this.logger.warn(
-        '[ratelimit] bloqueio simulado (modo log):',
-        JSON.stringify({
-          bucket: strongest.bucket,
-          retryAfterSeconds: strongest.retryAfterSeconds,
-        }),
-      );
+      await this.recordBlock('simulated_block', strongest, budget);
       return ALLOW;
     }
     this.metrics.blocked += 1;
-    this.logger.warn(
-      '[ratelimit] tentativa recusada:',
-      JSON.stringify({ bucket: strongest.bucket, retryAfterSeconds: strongest.retryAfterSeconds }),
-    );
+    await this.recordBlock('block', strongest, budget);
     return strongest;
+  }
+
+  /**
+   * Evento de bloqueio (real ou simulado): uma linha de log estruturada e, com métricas ativas, +1
+   * no contador diário. Sem e-mail, IP, chave ou HMAC: só o nome do contador.
+   */
+  private async recordBlock(
+    event: BlockEvent,
+    decision: Extract<RateLimitDecision, { allowed: false }>,
+    budget: RequestBudget,
+  ): Promise<void> {
+    this.logger.warn(
+      event === 'block'
+        ? '[ratelimit] tentativa recusada:'
+        : '[ratelimit] bloqueio simulado (modo log):',
+      JSON.stringify({
+        event,
+        mode: this.config.mode,
+        bucket: decision.bucket,
+        retryAfterSeconds: decision.retryAfterSeconds,
+      }),
+    );
+    if (this.config.metrics !== 'off')
+      await this.writeMetric(`${event}:${decision.bucket}`, budget);
+  }
+
+  /**
+   * Faixa de latência do limitador na requisição concluída (`RATE_LIMIT_METRICS=full`). Chamado
+   * no fim do login (após registrar o resultado) e do cadastro (após a última verificação).
+   */
+  async finishRequest(kind: RateLimitRequestKind, budget: RequestBudget): Promise<void> {
+    if (!this.enabled || this.config.metrics !== 'full') return;
+    const band = latencyBand(budget.limiterMs, this.config.timeoutMs);
+    await this.writeMetric(`requests:${kind}:${budget.failed ? 'store_failure' : band}`, budget);
+  }
+
+  /**
+   * +1 no hash diário de métricas. Falhas do próprio armazenamento não podem ser contadas nele:
+   * ficam no log estruturado (`store_failure`, `circuit_open`) e nas métricas da instância.
+   */
+  private async writeMetric(field: string, budget: RequestBudget): Promise<void> {
+    const key = `${this.config.keyPrefix}metrics:${metricsDay(this.now())}`;
+    const ttl = this.expiringMetricKeys.has(key)
+      ? undefined
+      : RATE_LIMIT_METRICS_RETENTION_DAYS * 24 * 60 * 60;
+    const done = await this.safe(async () => {
+      await this.store.incrementMetric(key, field, ttl);
+      return true;
+    }, budget);
+    if (done && ttl !== undefined) this.expiringMetricKeys.add(key);
+  }
+
+  /** Mede o tempo de uma etapa do limitador (as operações internas podem ser paralelas). */
+  private async timed<T>(budget: RequestBudget, step: () => Promise<T>): Promise<T> {
+    const started = this.realNow();
+    try {
+      return await step();
+    } finally {
+      budget.limiterMs += this.realNow() - started;
+    }
   }
 
   /**
@@ -258,13 +358,32 @@ export class RateLimiter {
     } catch (error) {
       this.metrics.storeFailures += 1;
       const alreadyFailed = budget.failed;
+      const circuitWasClosed = this.realNow() >= this.circuitOpenUntil;
       budget.failed = true;
       this.circuitOpenUntil = this.realNow() + this.config.circuitOpenSeconds * 1000;
       if (!alreadyFailed) {
         const { name, code } = describeDatabaseError(error);
         this.logger.error(
           '[ratelimit] armazenamento indisponível; requisição liberada (fail-open):',
-          JSON.stringify({ name, code, circuitOpenSeconds: this.config.circuitOpenSeconds }),
+          JSON.stringify({
+            event: 'store_failure',
+            mode: this.config.mode,
+            name,
+            code,
+            circuitOpenSeconds: this.config.circuitOpenSeconds,
+          }),
+        );
+      }
+      if (circuitWasClosed) {
+        this.metrics.circuitOpenings += 1;
+        this.logger.error(
+          '[ratelimit] disjuntor aberto; limitador pulado nesta instância:',
+          JSON.stringify({
+            event: 'circuit_open',
+            mode: this.config.mode,
+            circuitOpenSeconds: this.config.circuitOpenSeconds,
+            storeFailures: this.metrics.storeFailures,
+          }),
         );
       }
       return undefined;

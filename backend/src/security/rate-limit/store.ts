@@ -16,6 +16,11 @@ export interface RateLimitStore {
   increment(key: string, windowMs: number): Promise<CounterState>;
   get(key: string): Promise<CounterState | null>;
   reset(key: string): Promise<void>;
+  /**
+   * Métricas agregadas (risco R2): soma 1 ao campo `field` do hash `key`. Com `ttlSeconds`, define
+   * também a expiração do hash (o limitador pede isso só na primeira escrita do dia por instância).
+   */
+  incrementMetric(key: string, field: string, ttlSeconds?: number): Promise<void>;
 }
 
 export type Clock = () => number;
@@ -52,5 +57,21 @@ export class MemoryRateLimitStore implements RateLimitStore {
 
   async reset(key: string): Promise<void> {
     this.counters.delete(key);
+  }
+
+  private readonly metrics = new Map<string, { fields: Map<string, number>; expiresAt?: number }>();
+
+  async incrementMetric(key: string, field: string, ttlSeconds?: number): Promise<void> {
+    const hash = this.metrics.get(key) ?? { fields: new Map<string, number>() };
+    hash.fields.set(field, (hash.fields.get(field) ?? 0) + 1);
+    if (ttlSeconds !== undefined) hash.expiresAt = this.now() + ttlSeconds * 1000;
+    this.metrics.set(key, hash);
+  }
+
+  /** Leitura das métricas agregadas (somente testes e desenvolvimento). */
+  readMetrics(key: string): { fields: Record<string, number>; expiresAt?: number } | null {
+    const hash = this.metrics.get(key);
+    if (!hash) return null;
+    return { fields: Object.fromEntries(hash.fields), expiresAt: hash.expiresAt };
   }
 }

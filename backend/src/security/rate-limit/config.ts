@@ -6,6 +6,16 @@ type EnvSource = Record<string, string | undefined>;
 
 export type RateLimitMode = 'off' | 'log' | 'enforce';
 export type RateLimitStoreKind = 'memory' | 'upstash';
+/**
+ * Métricas agregadas no armazenamento (risco R2):
+ * - `off`: nenhuma escrita extra (só logs);
+ * - `events` (padrão): +1 comando por decisão de bloqueio real ou simulado;
+ * - `full`: `events` + 1 comando por login ou cadastro concluído (faixa de latência do limitador).
+ */
+export type RateLimitMetricsLevel = 'off' | 'events' | 'full';
+
+/** Retenção das métricas diárias no armazenamento. */
+export const RATE_LIMIT_METRICS_RETENTION_DAYS = 30;
 
 export interface RateLimitRule {
   max: number;
@@ -29,6 +39,8 @@ export interface RateLimitConfig {
   timeoutMs: number;
   /** Após uma falha do armazenamento, a instância pula o limitador por N segundos (disjuntor). */
   circuitOpenSeconds: number;
+  /** Métricas agregadas por dia no armazenamento (sem dados pessoais). */
+  metrics: RateLimitMetricsLevel;
   /** Na Vercel, o IP do cliente vem de `x-vercel-forwarded-for` (cabeçalho controlado pela Vercel). */
   trustVercelHeader: boolean;
   login: {
@@ -110,6 +122,12 @@ export function loadRateLimitConfig(source: EnvSource, deployed: boolean): RateL
     }
   }
 
+  const rawMetrics = (source.RATE_LIMIT_METRICS?.trim() || 'events').toLowerCase();
+  if (!['off', 'events', 'full'].includes(rawMetrics)) {
+    throw new Error('RATE_LIMIT_METRICS inválida: use off, events ou full.');
+  }
+  const metrics = rawMetrics as RateLimitMetricsLevel;
+
   const environment = source.VERCEL_ENV?.trim() || (deployed ? 'production' : 'local');
   return {
     mode,
@@ -120,6 +138,7 @@ export function loadRateLimitConfig(source: EnvSource, deployed: boolean): RateL
         : undefined,
     keySecret,
     keyPrefix: `mb:${environment}:rl:`,
+    metrics,
     timeoutMs: readPositiveInteger(source, 'RATE_LIMIT_TIMEOUT_MS', 800),
     circuitOpenSeconds: readPositiveInteger(source, 'RATE_LIMIT_CIRCUIT_OPEN_SECONDS', 10),
     trustVercelHeader: source.VERCEL === '1',

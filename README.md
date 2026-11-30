@@ -620,6 +620,7 @@ valores reais no repositório.**
 | `RATE_LIMIT_KEY_SECRET`                 | backend  | Segredo próprio do HMAC das chaves do limitador (≥ 32 caracteres; obrigatório se ativo)     |
 | `RATE_LIMIT_STORE`                      | backend  | `memory` (padrão; local e testes) ou `upstash` (contadores compartilhados)                  |
 | `UPSTASH_REDIS_REST_URL` / `_TOKEN`     | backend  | Upstash Redis; obrigatórias com `RATE_LIMIT_STORE=upstash` e o limitador ativo              |
+| `RATE_LIMIT_METRICS`                    | backend  | Métricas agregadas do limitador no Redis: `events` (padrão), `full` ou `off` (Issue #41)    |
 | `RATE_LIMIT_*_MAX` / `*_WINDOW_SECONDS` | backend  | Limites e janelas ajustáveis (padrões em `backend/.env.example`)                            |
 | `VITE_API_BASE_URL`                     | frontend | URL base da API no navegador (padrão `/api`)                                                |
 | `VITE_API_PROXY_TARGET`                 | frontend | Destino do proxy do Vite (padrão `http://localhost:3333`)                                   |
