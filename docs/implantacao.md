@@ -310,8 +310,9 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 
 ## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
 
-**Estado:** implementado e **desativado** (`RATE_LIMIT_MODE=off`, padrão). Nada muda em produção
-enquanto não houver armazenamento compartilhado e aprovação explícita.
+**Estado:** núcleo (etapa 1) e adaptador Upstash Redis (etapa 2) implementados; limitador
+**desativado** (`RATE_LIMIT_MODE=off`, padrão). Nada muda em produção sem aprovação explícita e sem
+as variáveis abaixo cadastradas pela responsável.
 
 | Endpoint | Chave                  | Limite inicial                                       | O que conta                        |
 | -------- | ---------------------- | ---------------------------------------------------- | ---------------------------------- |
@@ -349,16 +350,51 @@ enquanto não houver armazenamento compartilhado e aprovação explícita.
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.
 
-**Consumo previsto do armazenamento compartilhado** (para a etapa do Upstash; números a confirmar
-com o adaptador real): operações do limitador por requisição — login 5 (falha) ou 5 (sucesso),
-cadastro 3. Com contadores de janela fixa em script único (`EVAL` com `INCR`/`PEXPIRE`), o Upstash
-cobra os comandos internos do script (2 a 3 por incremento). Estimativa: até ~13 comandos por login
-e ~9 por cadastro. O plano gratuito tem **500 mil comandos/mês** (cerca de 38 mil logins com falha
-ou 55 mil cadastros); acima disso, o limitador entra em _fail-open_ e o jogo continua disponível.
+### Armazenamento compartilhado: Upstash Redis
 
-**Ativação (etapa futura, com aprovação):** armazenamento compartilhado configurado →
-`RATE_LIMIT_MODE=log` (observação) → ajuste dos limites → `enforce`. **Rollback:**
-`RATE_LIMIT_MODE=off` + novo deploy, ou Instant Rollback da Vercel.
+- `RATE_LIMIT_STORE=upstash` usa o Upstash Redis pela API REST (cliente `@upstash/redis`, sem novas
+  tentativas automáticas e sem telemetria; o orçamento de tempo e o disjuntor do limitador decidem).
+- Cada contagem é **um único script Lua**, executado de forma atômica pelo Redis: requisições
+  simultâneas de instâncias diferentes não perdem incrementos (testado com 50 incrementos
+  simultâneos e com cadastros paralelos via HTTP). Toda chave recebe expiração igual à janela.
+- **Validação:** com o limitador ativo e `RATE_LIMIT_STORE=upstash`, `UPSTASH_REDIS_REST_URL` e
+  `UPSTASH_REDIS_REST_TOKEN` são obrigatórias; em ambiente publicado, a URL precisa ser `https://`.
+  Em ambiente publicado, o armazenamento em memória continua recusado. Os valores nunca aparecem em
+  mensagens ou logs. Com `off`, nenhuma conexão é aberta.
+
+**Consumo de comandos por requisição** (contado pelo teste de integração com Redis real no CI; o
+Upstash cobra o `EVAL` e os comandos internos do script):
+
+| Requisição                               | Comandos                     |
+| ---------------------------------------- | ---------------------------- |
+| Cadastro (contadores novos)              | 9                            |
+| Login com falha (contadores novos)       | 13                           |
+| Login bem-sucedido após falhas           | 11                           |
+| Login bem-sucedido sem falhas anteriores | 9                            |
+| Login durante a espera da conta          | +3 (incremento do intervalo) |
+
+O plano gratuito tem **500 mil comandos/mês**: cerca de 38 mil logins com falha, 55 mil logins
+bem-sucedidos ou 55 mil cadastros. Sob ataque, o consumo cresce com o volume do atacante; se a cota
+acabar, o armazenamento passa a recusar comandos, o limitador entra em _fail-open_ e o jogo continua
+disponível (sem proteção até a cota renovar). A regra opcional do Vercel WAF reduz esse risco.
+
+**Isolamento de ambientes:** as chaves têm prefixo por ambiente (`mb:production:`, `mb:preview:`).
+O plano gratuito permite um banco por conta; recomenda-se manter o Preview com o limitador
+**desativado** ou usar um banco próprio para ele, para não dividir a cota de Production.
+
+### Ativação (etapa futura, somente com aprovação)
+
+Ações da responsável, nesta ordem:
+
+1. Criar um banco Redis no Upstash (plano gratuito), em região próxima da função na Vercel.
+2. Em **Vercel → Settings → Environment Variables**, somente em **Production**:
+   `RATE_LIMIT_STORE=upstash`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
+   `RATE_LIMIT_KEY_SECRET` (gerado com `openssl rand -hex 32`) e `RATE_LIMIT_MODE=log`.
+3. Novo deploy; observar os logs `[ratelimit] bloqueio simulado` por alguns dias.
+4. Ajustar limites, se preciso, e só então `RATE_LIMIT_MODE=enforce`.
+
+**Rollback:** `RATE_LIMIT_MODE=off` + novo deploy, ou Instant Rollback da Vercel. Os contadores
+expiram sozinhos; nenhuma migração de banco é necessária.
 
 ## 8. Segurança — verificações antes da publicação
 

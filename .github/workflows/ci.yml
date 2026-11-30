@@ -27,6 +27,27 @@ jobs:
       # obtêm sob demanda e ele fica em cache entre execuções (passo abaixo).
       MONGOMS_DISABLE_POSTINSTALL: '1'
 
+    # Issue #41: Redis real + emulador da API REST do Upstash, só para os testes do adaptador.
+    # Rodam dentro do runner; nenhum recurso externo é usado. O token é exclusivo deste emulador.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      serverless-redis-http:
+        image: hiett/serverless-redis-http:latest
+        ports:
+          - 8079:80
+        env:
+          SRH_MODE: env
+          SRH_TOKEN: token-exclusivo-do-emulador-de-testes
+          SRH_CONNECTION_STRING: redis://redis:6379
+
     steps:
       - name: Obter o código
         uses: actions/checkout@v4
@@ -59,7 +80,10 @@ jobs:
       - name: Build do frontend
         run: npm run build -w frontend
 
-      - name: Testes automatizados do backend (Vitest + Supertest)
+      - name: Testes automatizados do backend (Vitest + Supertest + Redis real)
+        env:
+          RATE_LIMIT_TEST_UPSTASH_URL: http://localhost:8079
+          RATE_LIMIT_TEST_UPSTASH_TOKEN: token-exclusivo-do-emulador-de-testes
         run: npm run test -w backend
 
       - name: Testes automatizados do frontend (Vitest)

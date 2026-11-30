@@ -618,6 +618,8 @@ valores reais no repositório.**
 | `DEMO_USER_SOFIA/BRUNO/LIVIA_PASSWORD`  | backend  | Senhas dos usuários demonstrativos (só local)                                               |
 | `RATE_LIMIT_MODE`                       | backend  | Limitador de tentativas de login e cadastro: `off` (padrão), `log` ou `enforce` (Issue #41) |
 | `RATE_LIMIT_KEY_SECRET`                 | backend  | Segredo próprio do HMAC das chaves do limitador (≥ 32 caracteres; obrigatório se ativo)     |
+| `RATE_LIMIT_STORE`                      | backend  | `memory` (padrão; local e testes) ou `upstash` (contadores compartilhados)                  |
+| `UPSTASH_REDIS_REST_URL` / `_TOKEN`     | backend  | Upstash Redis; obrigatórias com `RATE_LIMIT_STORE=upstash` e o limitador ativo              |
 | `RATE_LIMIT_*_MAX` / `*_WINDOW_SECONDS` | backend  | Limites e janelas ajustáveis (padrões em `backend/.env.example`)                            |
 | `VITE_API_BASE_URL`                     | frontend | URL base da API no navegador (padrão `/api`)                                                |
 | `VITE_API_PROXY_TARGET`                 | frontend | Destino do proxy do Vite (padrão `http://localhost:3333`)                                   |
@@ -764,8 +766,8 @@ falhas) está em [docs/implantacao.md](docs/implantacao.md).
 - A primeira execução precisa de internet para baixar o binário do MongoDB.
 - Logout sem revogação no servidor: um token copiado antes do logout vale até expirar (no máximo
   30 min sem renovação).
-- O limitador de tentativas de login e cadastro (Issue #41) está implementado, mas **desativado por
-  padrão** e ainda não ativado em produção, que depende de armazenamento compartilhado.
+- O limitador de tentativas de login e cadastro (Issue #41), com armazenamento compartilhado no
+  Upstash Redis, está implementado, mas **desativado por padrão** e ainda não ativado em produção.
 - Não há exclusão de conta pelo próprio jogador nem backup automático
   do banco no plano gratuito do Atlas.
 - O ambiente Preview da Vercel exige um banco próprio, ainda não configurado; sem ele, a API das

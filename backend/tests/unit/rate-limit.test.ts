@@ -70,7 +70,7 @@ describe('Configuração', () => {
 
   it('recusa modo inválido, armazenamento desconhecido e limite não numérico', () => {
     expect(() => loadRateLimitConfig({ RATE_LIMIT_MODE: 'sim' }, false)).toThrow(/RATE_LIMIT_MODE/);
-    expect(() => loadRateLimitConfig({ RATE_LIMIT_STORE: 'upstash' }, false)).toThrow(
+    expect(() => loadRateLimitConfig({ RATE_LIMIT_STORE: 'redis' }, false)).toThrow(
       /RATE_LIMIT_STORE/,
     );
     expect(() => loadRateLimitConfig({ RATE_LIMIT_LOGIN_IP_MAX: '0' }, false)).toThrow(
