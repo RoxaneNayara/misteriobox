@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { normalizeWaitSeconds } from '../utils/retry-after';
+import { planWait } from '../utils/retry-after';
 
 /**
  * Contagem regressiva da espera depois de um HTTP 429 (Issue #41). A tela continua utilizável:
@@ -10,6 +10,7 @@ export function useRetryCountdown() {
   const [initialSeconds, setInitialSeconds] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [finished, setFinished] = useState(false);
+  const [capped, setCapped] = useState(false);
 
   const remaining = until === null ? 0 : Math.max(0, Math.ceil((until - now) / 1000));
   const waiting = until !== null && remaining > 0;
@@ -28,10 +29,11 @@ export function useRetryCountdown() {
   }, [until]);
 
   const start = useCallback((retryAfterSeconds: number | undefined) => {
-    const seconds = normalizeWaitSeconds(retryAfterSeconds);
+    const { seconds, capped: longWait } = planWait(retryAfterSeconds);
     const current = Date.now();
     setNow(current);
     setInitialSeconds(seconds);
+    setCapped(longWait);
     setFinished(false);
     setUntil(current + seconds * 1000);
   }, []);
@@ -39,5 +41,5 @@ export function useRetryCountdown() {
   /** Limpa o aviso de espera concluída (ex.: ao enviar de novo). */
   const clear = useCallback(() => setFinished(false), []);
 
-  return { waiting, remaining, initialSeconds, finished, start, clear };
+  return { waiting, remaining, initialSeconds, capped, finished, start, clear };
 }
