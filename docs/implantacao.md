@@ -335,7 +335,10 @@ as variáveis abaixo cadastradas pela responsável.
   atingido; e-mails inexistentes recebem o mesmo tratamento.
 - **Interface (etapa 3):** no login e no cadastro, um `429` mostra o aviso "Aguarde um pouco. Houve
   muitas tentativas em pouco tempo. Por segurança, tente novamente em …", com o tempo de
-  `Retry-After` por extenso (sem o cabeçalho, 1 minuto; no máximo 15 minutos). O aviso é anunciado
+  `Retry-After` por extenso (sem o cabeçalho, 1 minuto). Esperas acima de 15 minutos (ex.: limite
+  diário de cadastro, até 24 h) mostram "tente novamente mais tarde", sem prazo; a tela suspende o
+  envio por 15 minutos e, ao fim, **não** anuncia que já é possível tentar, apenas que o envio foi
+  reativado e que a espera pode não ter terminado. O aviso é anunciado
   uma vez (`role="alert"`); a contagem regressiva fica visível sem ser reanunciada a cada segundo
   (`aria-live="off"`); o fim da espera é anunciado com `role="status"` ("Você já pode tentar
   novamente."). Durante a espera, o botão fica `aria-disabled` (continua focável e associado ao

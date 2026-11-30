@@ -7,6 +7,8 @@ interface RateLimitNoticeProps {
   finished: boolean;
   initialSeconds: number;
   remaining: number;
+  /** A espera real passa de 15 min: a tela não promete liberação (ver `planWait`). */
+  capped?: boolean;
   testId: string;
 }
 
@@ -21,6 +23,9 @@ interface RateLimitNoticeProps {
  * - o estado não depende de cor: há título em texto, ícone e tempo por extenso.
  *
  * A mensagem é genérica: não indica se a conta existe nem qual limite foi atingido.
+ *
+ * Esperas acima de 15 min (`capped`): a tela suspende o envio por 15 min, mas não informa um prazo
+ * nem anuncia "Você já pode tentar novamente", porque a API pode continuar recusando.
  */
 export function RateLimitNotice({
   id,
@@ -28,6 +33,7 @@ export function RateLimitNotice({
   finished,
   initialSeconds,
   remaining,
+  capped = false,
   testId,
 }: RateLimitNoticeProps) {
   if (waiting) {
@@ -39,13 +45,26 @@ export function RateLimitNotice({
         <div className="alert__body">
           <p className="alert__title" role="alert" data-testid={`${testId}-message`}>
             <strong>Aguarde um pouco.</strong> Houve muitas tentativas em pouco tempo. Por
-            segurança, tente novamente em {formatWait(initialSeconds)}.
+            segurança,{' '}
+            {capped
+              ? 'tente novamente mais tarde.'
+              : `tente novamente em ${formatWait(initialSeconds)}.`}
           </p>
           <p className="alert__detail" aria-live="off" data-testid={`${testId}-countdown`}>
-            Tempo restante: {formatWait(remaining)}.
+            {capped
+              ? `Novo envio nesta tela em ${formatWait(remaining)}; a espera pode ser maior.`
+              : `Tempo restante: ${formatWait(remaining)}.`}
           </p>
         </div>
       </div>
+    );
+  }
+  if (finished && capped) {
+    return (
+      <p className="alert alert--info" role="status" data-testid={`${testId}-later`}>
+        O envio foi reativado nesta tela, mas a espera pode não ter terminado. Se o aviso voltar,
+        tente novamente mais tarde.
+      </p>
     );
   }
   if (finished) {
