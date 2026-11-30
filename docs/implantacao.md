@@ -333,6 +333,15 @@ as variáveis abaixo cadastradas pela responsável.
   conhecido), avisar o jogador por e-mail ou exigir um desafio adicional.
 - **Resposta:** `429 RATE_LIMITED`, mensagem genérica e `Retry-After`, sem indicar qual limite foi
   atingido; e-mails inexistentes recebem o mesmo tratamento.
+- **Interface (etapa 3):** no login e no cadastro, um `429` mostra o aviso "Aguarde um pouco. Houve
+  muitas tentativas em pouco tempo. Por segurança, tente novamente em …", com o tempo de
+  `Retry-After` por extenso (sem o cabeçalho, 1 minuto; no máximo 15 minutos). O aviso é anunciado
+  uma vez (`role="alert"`); a contagem regressiva fica visível sem ser reanunciada a cada segundo
+  (`aria-live="off"`); o fim da espera é anunciado com `role="status"` ("Você já pode tentar
+  novamente."). Durante a espera, o botão fica `aria-disabled` (continua focável e associado ao
+  aviso) e nenhum envio é feito; os dados digitados são preservados. O aviso não depende só de cor
+  (título em texto e ícone decorativo) e não indica se a conta existe nem qual limite foi atingido.
+  Os demais erros mantêm o comportamento anterior.
 - **IP:** na Vercel, `x-vercel-forwarded-for` (a Vercel sobrescreve o IP encaminhado e não repassa
   valores do cliente); fora dela, o endereço da conexão. `trust proxy` não é ativado. IPv6 é agrupado
   por `/64`.

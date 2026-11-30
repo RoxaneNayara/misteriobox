@@ -1,3 +1,4 @@
+import { parseRetryAfter } from '../utils/retry-after';
 import { tokenStorage } from '../utils/token-storage';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -9,10 +10,17 @@ export class ApiError extends Error {
     public readonly code: string,
     message: string,
     public readonly details?: unknown,
+    /** Segundos de espera informados em `Retry-After` (somente em respostas 429). */
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+/** Muitas tentativas em pouco tempo (HTTP 429, Issue #41). */
+export function isRateLimitedError(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 429;
 }
 
 interface RequestOptions {
@@ -67,6 +75,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       errorBody.error?.code ?? 'UNKNOWN_ERROR',
       errorBody.error?.message ?? 'Ocorreu um erro inesperado. Tente novamente.',
       errorBody.error?.details,
+      response.status === 429
+        ? parseRetryAfter(response.headers.get('Retry-After'), Date.now())
+        : undefined,
     );
   }
   return (payload as { data: T }).data;
