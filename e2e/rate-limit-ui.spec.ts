@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 /**
- * Issue #41, etapa 3 — tratamento acessível do HTTP 429 no login e no cadastro.
+ * Issue #41, etapa 3 — tratamento acessível do HTTP 429 no login e no cadastro (e R3: esperas acima
+ * de 15 minutos).
  * As respostas 429 são simuladas com `page.route` (sem carga em nenhum backend) e o tempo é
  * controlado com `page.clock`.
  */
@@ -171,5 +172,92 @@ test.describe('HTTP 429 — cadastro', () => {
     await expect(notice.locator('.alert__icon')).toHaveAttribute('aria-hidden', 'true');
     await expect(notice.getByRole('alert')).toContainText('2 minutos e 5 segundos');
     await expect(notice.getByRole('alert')).toHaveCount(1);
+  });
+});
+
+test.describe('HTTP 429 — espera acima de 15 minutos (R3)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-11-30T12:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-11-30T12:00:01Z'));
+  });
+
+  test('cadastro com limite diário: não promete prazo nem anuncia liberação antecipada', async ({
+    page,
+  }) => {
+    const calls = await mockAuth(page, 'register', [
+      { status: 429, body: RATE_LIMITED, headers: { 'Retry-After': '86400' } },
+    ]);
+    await page.goto('/cadastro');
+    await page.getByTestId('register-name').fill('Ana Souza');
+    await page.getByTestId('register-email').fill('ana.souza@example.com');
+    await page.getByTestId('register-password').fill('Detetive2026');
+    await page.getByTestId('register-password-confirmation').fill('Detetive2026');
+    await page.getByTestId('register-submit').click();
+
+    const notice = page.getByTestId('register-rate-limit');
+    await expect(notice.getByRole('alert')).toHaveText(
+      'Aguarde um pouco. Houve muitas tentativas em pouco tempo. Por segurança, tente novamente mais tarde.',
+    );
+    await expect(page.getByTestId('register-rate-limit-countdown')).toHaveText(
+      'Novo envio nesta tela em 15 minutos; a espera pode ser maior.',
+    );
+    await expect(page.getByTestId('register-submit')).toHaveAttribute('aria-disabled', 'true');
+    await page.getByTestId('register-submit').click({ force: true });
+    expect(calls.count).toBe(1);
+
+    // Depois dos 15 minutos da tela: envio reativado, sem anunciar "já pode tentar".
+    await page.clock.runFor(15 * 60_000 + 1_000);
+    const later = page.getByTestId('register-rate-limit-later');
+    await expect(later).toHaveAttribute('role', 'status');
+    await expect(later).toContainText('a espera pode não ter terminado');
+    await expect(page.getByTestId('register-rate-limit-ready')).toHaveCount(0);
+    await expect(page.getByText('Você já pode tentar novamente.')).toHaveCount(0);
+    await expect(page.getByTestId('register-submit')).not.toHaveAttribute('aria-disabled');
+
+    // Se a API ainda recusar, o aviso volta, sem prazo.
+    await page.getByTestId('register-submit').click();
+    await expect(notice.getByRole('alert')).toContainText('tente novamente mais tarde.');
+    await expect(later).toBeHidden();
+    expect(calls.count).toBe(2);
+  });
+
+  test('login com Retry-After em data HTTP acima de 15 minutos tem o mesmo tratamento', async ({
+    page,
+  }) => {
+    await mockAuth(page, 'login', [
+      {
+        status: 429,
+        body: RATE_LIMITED,
+        headers: { 'Retry-After': 'Mon, 30 Nov 2026 13:00:01 GMT' },
+      },
+    ]);
+    await page.goto('/login');
+    await page.getByTestId('login-email').fill('detetive@example.com');
+    await page.getByTestId('login-password').fill('SenhaQualquer1');
+    await page.getByTestId('login-submit').click();
+    await expect(page.getByTestId('login-rate-limit').getByRole('alert')).toContainText(
+      'tente novamente mais tarde.',
+    );
+    await expect(page.getByTestId('login-rate-limit')).not.toContainText(/60 minutos|1 hora/);
+    await page.clock.runFor(15 * 60_000 + 1_000);
+    await expect(page.getByTestId('login-rate-limit-later')).toBeVisible();
+    await expect(page.getByTestId('login-rate-limit-ready')).toHaveCount(0);
+  });
+
+  test('exatamente 15 minutos mantém o prazo e a liberação normais', async ({ page }) => {
+    await mockAuth(page, 'login', [
+      { status: 429, body: RATE_LIMITED, headers: { 'Retry-After': '900' } },
+    ]);
+    await page.goto('/login');
+    await page.getByTestId('login-email').fill('detetive@example.com');
+    await page.getByTestId('login-password').fill('SenhaQualquer1');
+    await page.getByTestId('login-submit').click();
+    await expect(page.getByTestId('login-rate-limit').getByRole('alert')).toContainText(
+      'tente novamente em 15 minutos.',
+    );
+    await page.clock.runFor(15 * 60_000 + 1_000);
+    await expect(page.getByTestId('login-rate-limit-ready')).toHaveText(
+      'Você já pode tentar novamente.',
+    );
   });
 });

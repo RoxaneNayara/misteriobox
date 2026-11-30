@@ -50,19 +50,24 @@ describe('Configuração do armazenamento Upstash', () => {
 
   it('em ambiente publicado, exige https e recusa o armazenamento em memória', () => {
     const vercel = { VERCEL: '1', VERCEL_ENV: 'production' };
-    expect(() =>
-      loadRateLimitConfig(
-        active({
-          ...vercel,
-          UPSTASH_REDIS_REST_URL: 'http://emulador:8080',
-          UPSTASH_REDIS_REST_TOKEN: TOKEN_FICTICIO,
-        }),
-        true,
-      ),
-    ).toThrow(/https/);
-    expect(() =>
-      loadRateLimitConfig(active({ ...vercel, RATE_LIMIT_STORE: 'memory' }), true),
-    ).toThrow(/não protege um ambiente publicado/);
+    // R1: em ambiente publicado não interrompe a API; o limitador fica desligado, sem conexão.
+    const insecure = loadRateLimitConfig(
+      active({
+        ...vercel,
+        UPSTASH_REDIS_REST_URL: 'http://emulador:8080',
+        UPSTASH_REDIS_REST_TOKEN: TOKEN_FICTICIO,
+      }),
+      true,
+    );
+    expect(insecure.mode).toBe('off');
+    expect(insecure.upstash).toBeUndefined();
+    expect(insecure.diagnostics.problems).toEqual([
+      expect.objectContaining({ variable: 'UPSTASH_REDIS_REST_URL', reason: 'insecure_url' }),
+    ]);
+    expect(createRateLimitStore(insecure)).toBeInstanceOf(MemoryRateLimitStore);
+    const memory = loadRateLimitConfig(active({ ...vercel, RATE_LIMIT_STORE: 'memory' }), true);
+    expect(memory.mode).toBe('off');
+    expect(memory.diagnostics.problems[0]).toMatchObject({ reason: 'unsafe_store' });
     const ok = loadRateLimitConfig(
       active({
         ...vercel,

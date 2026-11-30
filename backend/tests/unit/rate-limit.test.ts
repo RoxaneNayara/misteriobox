@@ -79,9 +79,16 @@ describe('Configuração', () => {
   });
 
   it('não permite ativar com armazenamento em memória em ambiente publicado', () => {
-    expect(() =>
-      loadRateLimitConfig({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET }, true),
-    ).toThrow(/não protege um ambiente publicado/);
+    // R1: em ambiente publicado não interrompe a API; o limitador fica desligado e sinalizado.
+    const config = loadRateLimitConfig(
+      { RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET },
+      true,
+    );
+    expect(config.mode).toBe('off');
+    expect(config.diagnostics.status).toBe('disabled_invalid_config');
+    expect(config.diagnostics.problems).toEqual([
+      expect.objectContaining({ variable: 'RATE_LIMIT_STORE', reason: 'unsafe_store' }),
+    ]);
     expect(loadRateLimitConfig({}, true).mode).toBe('off');
   });
 

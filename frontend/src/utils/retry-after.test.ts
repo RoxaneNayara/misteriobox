@@ -5,6 +5,7 @@ import {
   formatWait,
   normalizeWaitSeconds,
   parseRetryAfter,
+  planWait,
 } from './retry-after';
 
 /** Issue #41 — espera indicada pela API em respostas 429. */
@@ -39,6 +40,30 @@ describe('normalizeWaitSeconds', () => {
     expect(normalizeWaitSeconds(0)).toBe(1);
     expect(normalizeWaitSeconds(29.2)).toBe(30);
     expect(normalizeWaitSeconds(86_400)).toBe(MAX_RETRY_AFTER_SECONDS);
+  });
+});
+
+describe('planWait — esperas acima de 15 min não são anunciadas como liberadas', () => {
+  it('marca como limitada só a espera acima de 15 min', () => {
+    expect(planWait(30)).toEqual({ seconds: 30, capped: false });
+    expect(planWait(MAX_RETRY_AFTER_SECONDS)).toEqual({
+      seconds: MAX_RETRY_AFTER_SECONDS,
+      capped: false,
+    });
+    expect(planWait(MAX_RETRY_AFTER_SECONDS + 0.5)).toEqual({
+      seconds: MAX_RETRY_AFTER_SECONDS,
+      capped: true,
+    });
+    // Limite diário de cadastro por IP: até 24 h.
+    expect(planWait(86_400)).toEqual({ seconds: MAX_RETRY_AFTER_SECONDS, capped: true });
+  });
+
+  it('sem Retry-After ou com valor inválido usa a espera padrão, sem marcar como limitada', () => {
+    expect(planWait(undefined)).toEqual({ seconds: DEFAULT_RETRY_AFTER_SECONDS, capped: false });
+    expect(planWait(Number.POSITIVE_INFINITY)).toEqual({
+      seconds: DEFAULT_RETRY_AFTER_SECONDS,
+      capped: false,
+    });
   });
 });
 
