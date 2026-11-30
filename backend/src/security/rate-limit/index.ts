@@ -3,13 +3,27 @@ import { env } from '../../config/env';
 import { HttpErrors } from '../../errors/app-error';
 import { clientIp } from './client-ip';
 import { RateLimiter, type RateLimitDecision, type RequestBudget } from './limiter';
-import { MemoryRateLimitStore } from './store';
+import type { RateLimitConfig } from './config';
+import { MemoryRateLimitStore, type RateLimitStore } from './store';
+import { UpstashRateLimitStore } from './upstash-store';
 
 /**
  * Proteção contra tentativas repetidas no login e no cadastro (Issue #41).
  * Desativada por padrão (`RATE_LIMIT_MODE=off`): os middlewares apenas seguem adiante.
  */
-let current = new RateLimiter(env.rateLimit, new MemoryRateLimitStore());
+/**
+ * Armazenamento conforme a configuração: Upstash Redis (compartilhado entre instâncias) quando
+ * ativo com `RATE_LIMIT_STORE=upstash`; memória do processo nos demais casos (inclusive `off`, em
+ * que o armazenamento nem é consultado). Nenhuma conexão é aberta com o limitador desativado.
+ */
+export function createRateLimitStore(config: RateLimitConfig): RateLimitStore {
+  if (config.mode !== 'off' && config.store === 'upstash' && config.upstash) {
+    return UpstashRateLimitStore.fromConnection(config.upstash);
+  }
+  return new MemoryRateLimitStore();
+}
+
+let current = new RateLimiter(env.rateLimit, createRateLimitStore(env.rateLimit));
 
 export function currentRateLimiter(): RateLimiter {
   return current;

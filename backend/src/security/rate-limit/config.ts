@@ -5,7 +5,7 @@
 type EnvSource = Record<string, string | undefined>;
 
 export type RateLimitMode = 'off' | 'log' | 'enforce';
-export type RateLimitStoreKind = 'memory';
+export type RateLimitStoreKind = 'memory' | 'upstash';
 
 export interface RateLimitRule {
   max: number;
@@ -16,6 +16,8 @@ export interface RateLimitConfig {
   /** `off`: sem efeito; `log`: conta e registra o que seria bloqueado; `enforce`: bloqueia. */
   mode: RateLimitMode;
   store: RateLimitStoreKind;
+  /** Conexão com o Upstash Redis (somente com `store: 'upstash'`). Nunca registrar estes valores. */
+  upstash: { url: string; token: string } | undefined;
   /** Segredo do HMAC que protege as chaves (e-mail e IP nunca são gravados em texto). */
   keySecret: string | undefined;
   /** Prefixo por ambiente, para isolar Production, Preview, local e testes. */
@@ -75,11 +77,12 @@ export function loadRateLimitConfig(source: EnvSource, deployed: boolean): RateL
   const mode = rawMode as RateLimitMode;
 
   const rawStore = (source.RATE_LIMIT_STORE?.trim() || 'memory').toLowerCase();
-  if (rawStore !== 'memory') {
-    throw new Error(
-      'RATE_LIMIT_STORE inválida: nesta versão só existe "memory" (o armazenamento compartilhado será adicionado em etapa posterior).',
-    );
+  if (rawStore !== 'memory' && rawStore !== 'upstash') {
+    throw new Error('RATE_LIMIT_STORE inválida: use memory ou upstash.');
   }
+  const store = rawStore as RateLimitStoreKind;
+  const upstashUrl = source.UPSTASH_REDIS_REST_URL?.trim() || undefined;
+  const upstashToken = source.UPSTASH_REDIS_REST_TOKEN?.trim() || undefined;
 
   const keySecret = source.RATE_LIMIT_KEY_SECRET?.trim() || undefined;
   if (mode !== 'off') {
@@ -88,17 +91,33 @@ export function loadRateLimitConfig(source: EnvSource, deployed: boolean): RateL
         `RATE_LIMIT_KEY_SECRET é obrigatória com pelo menos ${MIN_RATE_LIMIT_SECRET_LENGTH} caracteres quando RATE_LIMIT_MODE não é off.`,
       );
     }
-    if (deployed && rawStore === 'memory') {
+    if (deployed && store === 'memory') {
       throw new Error(
-        'RATE_LIMIT_STORE=memory não protege um ambiente publicado (várias instâncias serverless). Mantenha RATE_LIMIT_MODE=off até configurar o armazenamento compartilhado.',
+        'RATE_LIMIT_STORE=memory não protege um ambiente publicado (várias instâncias serverless). Use RATE_LIMIT_STORE=upstash ou mantenha RATE_LIMIT_MODE=off.',
       );
+    }
+    if (store === 'upstash') {
+      if (!upstashUrl || !upstashToken) {
+        throw new Error(
+          'UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN são obrigatórias com RATE_LIMIT_STORE=upstash e o limitador ativo.',
+        );
+      }
+      if (!/^https?:\/\//.test(upstashUrl) || (deployed && !upstashUrl.startsWith('https://'))) {
+        throw new Error(
+          'UPSTASH_REDIS_REST_URL inválida: use https:// (http:// só é aceito fora de ambiente publicado, para o emulador de testes).',
+        );
+      }
     }
   }
 
   const environment = source.VERCEL_ENV?.trim() || (deployed ? 'production' : 'local');
   return {
     mode,
-    store: 'memory',
+    store,
+    upstash:
+      store === 'upstash' && upstashUrl && upstashToken
+        ? { url: upstashUrl, token: upstashToken }
+        : undefined,
     keySecret,
     keyPrefix: `mb:${environment}:rl:`,
     timeoutMs: readPositiveInteger(source, 'RATE_LIMIT_TIMEOUT_MS', 800),
