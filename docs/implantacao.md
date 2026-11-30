@@ -308,6 +308,58 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 | 6   | Partida a frio (conexão + carga do catálogo) dentro de `maxDuration`         | primeira requisição após um deploy; logs da função                                                                                                                  | aumentar `maxDuration` ou pré-carregar o catálogo (2.5)                     |
 | 7   | Isolamento Preview × Production                                              | logs mostram o banco conectado (`[database] … /misteriobox-preview`)                                                                                                | a API recusa iniciar com nome de banco incompatível (3.2)                   |
 
+## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
+
+**Estado:** implementado e **desativado** (`RATE_LIMIT_MODE=off`, padrão). Nada muda em produção
+enquanto não houver armazenamento compartilhado e aprovação explícita.
+
+| Endpoint | Chave                  | Limite inicial                                       | O que conta                        |
+| -------- | ---------------------- | ---------------------------------------------------- | ---------------------------------- |
+| Login    | IP                     | 60 tentativas / 5 min                                | Todas as tentativas                |
+| Login    | IP                     | 30 falhas / 15 min                                   | Falhas                             |
+| Login    | Conta (HMAC do e-mail) | 10 falhas / 15 min → espera de 30 s entre tentativas | Falhas; zera no login bem-sucedido |
+| Cadastro | IP                     | 40 / 10 min e 100 / 24 h                             | Todas as tentativas                |
+| Cadastro | E-mail (HMAC)          | 5 / 1 h                                              | Todas as tentativas                |
+
+- **Sem bloqueio permanente por conta:** ao atingir o limite de falhas, a conta aceita uma tentativa
+  a cada 30 s, vinda de qualquer IP; o login bem-sucedido zera os contadores. **Risco residual
+  (testado):** durante um ataque **contínuo**, o atacante pode ocupar cada intervalo de 30 s e o
+  jogador legítimo pode receber `429` repetidamente **enquanto o ataque durar** — não há garantia de
+  espera máxima de 30 s nesse cenário. Quando o ataque para, o jogador entra no intervalo seguinte.
+  Um único IP consegue sustentar esse ritmo (1 tentativa a cada 30 s = 30 falhas em 15 min, o limite
+  de falhas por IP). Mitigações possíveis, ainda **não implementadas** e dependentes de decisão:
+  permitir a tentativa de origens que já entraram com sucesso nessa conta (dispositivo ou IP
+  conhecido), avisar o jogador por e-mail ou exigir um desafio adicional.
+- **Resposta:** `429 RATE_LIMITED`, mensagem genérica e `Retry-After`, sem indicar qual limite foi
+  atingido; e-mails inexistentes recebem o mesmo tratamento.
+- **IP:** na Vercel, `x-vercel-forwarded-for` (a Vercel sobrescreve o IP encaminhado e não repassa
+  valores do cliente); fora dela, o endereço da conexão. `trust proxy` não é ativado. IPv6 é agrupado
+  por `/64`.
+- **Chaves:** HMAC-SHA256 com `RATE_LIMIT_KEY_SECRET` (segredo próprio) e prefixo por ambiente
+  (`mb:production:`, `mb:preview:`, `mb:local:`). Nenhum e-mail ou IP é gravado ou registrado em texto.
+- **Tempo e falhas:** um **orçamento total de 800 ms por requisição** (`RATE_LIMIT_TIMEOUT_MS`),
+  compartilhado por todas as operações do limitador nessa requisição; operações independentes rodam
+  em paralelo. Na primeira falha ou atraso, as operações restantes da requisição são puladas e ela
+  segue (_fail-open_). Um **disjuntor** faz a instância pular o armazenamento por 10 s
+  (`RATE_LIMIT_CIRCUIT_OPEN_SECONDS`), para que requisições seguintes não esperem de novo enquanto o
+  armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
+  requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
+  do armazenamento e operações puladas.
+- **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
+  testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
+  limitador ativo, porque não protege várias instâncias serverless.
+
+**Consumo previsto do armazenamento compartilhado** (para a etapa do Upstash; números a confirmar
+com o adaptador real): operações do limitador por requisição — login 5 (falha) ou 5 (sucesso),
+cadastro 3. Com contadores de janela fixa em script único (`EVAL` com `INCR`/`PEXPIRE`), o Upstash
+cobra os comandos internos do script (2 a 3 por incremento). Estimativa: até ~13 comandos por login
+e ~9 por cadastro. O plano gratuito tem **500 mil comandos/mês** (cerca de 38 mil logins com falha
+ou 55 mil cadastros); acima disso, o limitador entra em _fail-open_ e o jogo continua disponível.
+
+**Ativação (etapa futura, com aprovação):** armazenamento compartilhado configurado →
+`RATE_LIMIT_MODE=log` (observação) → ajuste dos limites → `enforce`. **Rollback:**
+`RATE_LIMIT_MODE=off` + novo deploy, ou Instant Rollback da Vercel.
+
 ## 8. Segurança — verificações antes da publicação
 
 - [x] Nenhuma credencial real no repositório nem no histórico do Git (varredura de padrões de

@@ -74,6 +74,7 @@ paths:
               schema: { $ref: '#/components/schemas/AuthSessionResponse' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '409':
           description: E-mail já cadastrado (`EMAIL_ALREADY_REGISTERED`)
           content:
@@ -112,6 +113,7 @@ paths:
                     createdAt: '2026-11-18T12:00:00.000Z'
         '400': { $ref: '#/components/responses/ValidationError' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '401':
           description: E-mail ou senha incorretos (`INVALID_CREDENTIALS`)
           content:
@@ -501,6 +503,22 @@ components:
       schema: { type: string, pattern: '^[a-fA-F0-9]{24}$', example: 674b1f0c2a9d4e0012345679 }
 
   responses:
+    TooManyRequests:
+      description: |
+        Muitas tentativas (`RATE_LIMITED`, Issue #41). Só ocorre quando o limitador de login e
+        cadastro está ativo (`RATE_LIMIT_MODE=enforce`); por padrão ele está desativado. A
+        mensagem é genérica e não indica qual limite foi atingido.
+      headers:
+        Retry-After:
+          description: Segundos até a próxima tentativa ser aceita.
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Muitas tentativas. Aguarde alguns minutos e tente novamente.
     ValidationError:
       description: Dados inválidos (`VALIDATION_ERROR` ou `INVALID_JSON`)
       content:

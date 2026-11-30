@@ -604,20 +604,23 @@ O build gera `backend/dist` (JavaScript compilado) e `frontend/dist` (site está
 Os valores de exemplo estão em `backend/.env.example` e `frontend/.env.example`. **Nunca grave
 valores reais no repositório.**
 
-| Variável                               | Onde     | Uso                                                                                         |
-| -------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
-| `PORT`                                 | backend  | Porta da API local (padrão 3333; não usada na Vercel)                                       |
-| `MONGODB_URI`                          | backend  | Banco persistente. Vazia: MongoDB em memória. Obrigatória em produção e na Vercel           |
-| `MONGODB_DB_NAME`                      | backend  | Nome do banco (padrão `misteriobox`); obrigatória na Vercel, com nome de prévia em Preview  |
-| `JWT_SECRET`                           | backend  | Segredo dos tokens. Vazio localmente: temporário. Obrigatório em produção (≥ 32 caracteres) |
-| `JWT_EXPIRES_IN_SECONDS`               | backend  | Limite absoluto da sessão (padrão 8 h)                                                      |
-| `SESSION_IDLE_TIMEOUT_SECONDS`         | backend  | Expiração por inatividade (padrão 30 min)                                                   |
-| `CORS_ORIGIN`                          | backend  | Origens autorizadas (local; na Vercel site e API ficam no mesmo domínio)                    |
-| `BCRYPT_SALT_ROUNDS`                   | backend  | Custo do hash das senhas (padrão 10)                                                        |
-| `SEED_DEMO_USERS`                      | backend  | Usuários demonstrativos (só local; recusado em produção)                                    |
-| `DEMO_USER_SOFIA/BRUNO/LIVIA_PASSWORD` | backend  | Senhas dos usuários demonstrativos (só local)                                               |
-| `VITE_API_BASE_URL`                    | frontend | URL base da API no navegador (padrão `/api`)                                                |
-| `VITE_API_PROXY_TARGET`                | frontend | Destino do proxy do Vite (padrão `http://localhost:3333`)                                   |
+| Variável                                | Onde     | Uso                                                                                         |
+| --------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `PORT`                                  | backend  | Porta da API local (padrão 3333; não usada na Vercel)                                       |
+| `MONGODB_URI`                           | backend  | Banco persistente. Vazia: MongoDB em memória. Obrigatória em produção e na Vercel           |
+| `MONGODB_DB_NAME`                       | backend  | Nome do banco (padrão `misteriobox`); obrigatória na Vercel, com nome de prévia em Preview  |
+| `JWT_SECRET`                            | backend  | Segredo dos tokens. Vazio localmente: temporário. Obrigatório em produção (≥ 32 caracteres) |
+| `JWT_EXPIRES_IN_SECONDS`                | backend  | Limite absoluto da sessão (padrão 8 h)                                                      |
+| `SESSION_IDLE_TIMEOUT_SECONDS`          | backend  | Expiração por inatividade (padrão 30 min)                                                   |
+| `CORS_ORIGIN`                           | backend  | Origens autorizadas (local; na Vercel site e API ficam no mesmo domínio)                    |
+| `BCRYPT_SALT_ROUNDS`                    | backend  | Custo do hash das senhas (padrão 10)                                                        |
+| `SEED_DEMO_USERS`                       | backend  | Usuários demonstrativos (só local; recusado em produção)                                    |
+| `DEMO_USER_SOFIA/BRUNO/LIVIA_PASSWORD`  | backend  | Senhas dos usuários demonstrativos (só local)                                               |
+| `RATE_LIMIT_MODE`                       | backend  | Limitador de tentativas de login e cadastro: `off` (padrão), `log` ou `enforce` (Issue #41) |
+| `RATE_LIMIT_KEY_SECRET`                 | backend  | Segredo próprio do HMAC das chaves do limitador (≥ 32 caracteres; obrigatório se ativo)     |
+| `RATE_LIMIT_*_MAX` / `*_WINDOW_SECONDS` | backend  | Limites e janelas ajustáveis (padrões em `backend/.env.example`)                            |
+| `VITE_API_BASE_URL`                     | frontend | URL base da API no navegador (padrão `/api`)                                                |
+| `VITE_API_PROXY_TARGET`                 | frontend | Destino do proxy do Vite (padrão `http://localhost:3333`)                                   |
 
 ### Banco em memória × MongoDB Atlas
 
@@ -761,7 +764,9 @@ falhas) está em [docs/implantacao.md](docs/implantacao.md).
 - A primeira execução precisa de internet para baixar o binário do MongoDB.
 - Logout sem revogação no servidor: um token copiado antes do logout vale até expirar (no máximo
   30 min sem renovação).
-- Não há limite de tentativas de login, exclusão de conta pelo próprio jogador nem backup automático
+- O limitador de tentativas de login e cadastro (Issue #41) está implementado, mas **desativado por
+  padrão** e ainda não ativado em produção, que depende de armazenamento compartilhado.
+- Não há exclusão de conta pelo próprio jogador nem backup automático
   do banco no plano gratuito do Atlas.
 - O ambiente Preview da Vercel exige um banco próprio, ainda não configurado; sem ele, a API das
   prévias não inicia (por segurança, nunca usa o banco de Production).
