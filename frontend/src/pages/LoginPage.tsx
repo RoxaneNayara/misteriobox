@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { getErrorMessage } from '../api/client';
+import { getErrorMessage, isRateLimitedError } from '../api/client';
 import { AuthScene } from '../components/AuthScene';
 import { ErrorAlert } from '../components/Feedback';
 import { FormField } from '../components/FormField';
+import { RateLimitNotice } from '../components/RateLimitNotice';
 import { useAuth } from '../context/auth-context';
+import { useRetryCountdown } from '../hooks/useRetryCountdown';
 import { safeRedirectPath } from '../utils/redirect';
 
 interface LoginErrors {
@@ -34,9 +36,13 @@ export function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState<LoginErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const retry = useRetryCountdown();
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Issue #41: durante a espera após um 429, nenhuma tentativa é enviada (dados preservados).
+    if (retry.waiting) return;
+    retry.clear();
     const errors = validateLogin(email, password);
     setFieldErrors(errors);
     setSubmitError(null);
@@ -47,7 +53,12 @@ export function LoginPage() {
       await login(email.trim(), password);
       navigate(safeRedirectPath(locationState.from), { replace: true });
     } catch (error) {
-      setSubmitError(getErrorMessage(error));
+      if (isRateLimitedError(error)) {
+        setSubmitError(null);
+        retry.start(error.retryAfterSeconds);
+      } else {
+        setSubmitError(getErrorMessage(error));
+      }
       setSubmitting(false);
     }
   };
@@ -77,6 +88,14 @@ export function LoginPage() {
           </p>
         )}
         {submitError && <ErrorAlert message={submitError} testId="login-error" />}
+        <RateLimitNotice
+          id="login-rate-limit"
+          testId="login-rate-limit"
+          waiting={retry.waiting}
+          finished={retry.finished}
+          initialSeconds={retry.initialSeconds}
+          remaining={retry.remaining}
+        />
 
         <form className="form" onSubmit={handleSubmit} noValidate data-testid="login-form">
           <FormField
@@ -105,6 +124,8 @@ export function LoginPage() {
             type="submit"
             className="button button--primary button--block"
             disabled={submitting}
+            aria-disabled={retry.waiting || undefined}
+            aria-describedby={retry.waiting ? 'login-rate-limit' : undefined}
             data-testid="login-submit"
           >
             {submitting ? 'Entrando...' : 'Entrar'}

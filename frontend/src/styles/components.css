@@ -446,3 +446,38 @@
   gap: 0.75rem;
   margin-top: 1.5rem;
 }
+
+/* ---------- Muitas tentativas (HTTP 429, Issue #41) ---------- */
+.alert--warning {
+  justify-content: flex-start;
+  align-items: flex-start;
+  border-left-color: var(--color-gold);
+  color: #f3e6c4;
+}
+
+.alert__icon {
+  display: inline-flex;
+  margin-top: 0.15rem;
+  color: var(--color-gold-bright);
+  font-size: 1.2rem;
+}
+
+.alert__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.alert__body p {
+  margin: 0;
+}
+
+.alert__detail {
+  margin-top: 0.35rem !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Botão indisponível durante a espera: continua focável (aria-disabled), sem enviar. */
+.button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

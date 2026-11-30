@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ApiError, getErrorMessage } from '../api/client';
+import { ApiError, getErrorMessage, isRateLimitedError } from '../api/client';
 import { AuthScene } from '../components/AuthScene';
 import { ErrorAlert } from '../components/Feedback';
 import { FormField } from '../components/FormField';
+import { RateLimitNotice } from '../components/RateLimitNotice';
 import { useAuth } from '../context/auth-context';
+import { useRetryCountdown } from '../hooks/useRetryCountdown';
 import type { ValidationIssue } from '../types/api';
 import { validateName, validatePassword } from '../utils/validation';
 
@@ -50,12 +52,16 @@ export function RegisterPage() {
   const [fieldErrors, setFieldErrors] = useState<RegisterErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const retry = useRetryCountdown();
 
   const updateField = (field: keyof RegisterForm) => (value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Issue #41: durante a espera após um 429, nenhuma tentativa é enviada (dados preservados).
+    if (retry.waiting) return;
+    retry.clear();
     const errors = validateRegister(form);
     setFieldErrors(errors);
     setSubmitError(null);
@@ -66,8 +72,13 @@ export function RegisterPage() {
       await register(form.name.trim(), form.email.trim(), form.password);
       navigate('/', { replace: true });
     } catch (error) {
-      setFieldErrors(mapApiValidationErrors(error));
-      setSubmitError(getErrorMessage(error));
+      if (isRateLimitedError(error)) {
+        setSubmitError(null);
+        retry.start(error.retryAfterSeconds);
+      } else {
+        setFieldErrors(mapApiValidationErrors(error));
+        setSubmitError(getErrorMessage(error));
+      }
       setSubmitting(false);
     }
   };
@@ -84,6 +95,14 @@ export function RegisterPage() {
         <p className="auth-card__subtitle">Crie sua credencial para começar a investigar.</p>
 
         {submitError && <ErrorAlert message={submitError} testId="register-error" />}
+        <RateLimitNotice
+          id="register-rate-limit"
+          testId="register-rate-limit"
+          waiting={retry.waiting}
+          finished={retry.finished}
+          initialSeconds={retry.initialSeconds}
+          remaining={retry.remaining}
+        />
 
         <form className="form" onSubmit={handleSubmit} noValidate data-testid="register-form">
           <FormField
@@ -135,6 +154,8 @@ export function RegisterPage() {
             type="submit"
             className="button button--primary button--block"
             disabled={submitting}
+            aria-disabled={retry.waiting || undefined}
+            aria-describedby={retry.waiting ? 'register-rate-limit' : undefined}
             data-testid="register-submit"
           >
             {submitting ? 'Cadastrando...' : 'Criar conta'}
