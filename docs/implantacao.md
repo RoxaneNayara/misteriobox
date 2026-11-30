@@ -310,8 +310,9 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 
 ## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
 
-**Estado:** núcleo (etapa 1), adaptador Upstash Redis (etapa 2) e aviso de `429` no frontend
-(etapa 3) implementados; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
+**Estado:** núcleo (etapa 1), adaptador Upstash Redis (etapa 2), aviso de `429` no frontend
+(etapa 3), espera acima de 15 min (R3, #47) e configuração inválida sem derrubar a API (R1, #48)
+implementados; eventos estruturados e métricas (R2) em revisão no #49; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
 padrão `off`). Nenhum banco Upstash foi criado e nenhuma variável foi cadastrada na Vercel. A
 ativação controlada (fases `off` → `log` → `enforce`), os critérios objetivos para o bloqueio, a
 observabilidade, os riscos reavaliados e o rollback estão em
@@ -338,8 +339,10 @@ observabilidade, os riscos reavaliados e o rollback estão em
   atingido; e-mails inexistentes recebem o mesmo tratamento.
 - **Interface (etapa 3):** no login e no cadastro, um `429` mostra o aviso "Aguarde um pouco. Houve
   muitas tentativas em pouco tempo. Por segurança, tente novamente em …", com o tempo de
-  `Retry-After` por extenso (sem o cabeçalho, 1 minuto; no máximo 15 minutos — limitação conhecida
-  para o limite diário de cadastro, ver risco R3 em [`rate-limit-ativacao.md`](rate-limit-ativacao.md#6-riscos-reavaliados-e-recomendações)). O aviso é anunciado
+  `Retry-After` por extenso (sem o cabeçalho, 1 minuto). Esperas acima de 15 minutos (ex.: limite
+  diário de cadastro, até 24 h) mostram "tente novamente mais tarde", sem prazo; a tela suspende o
+  envio por 15 minutos e, ao fim, **não** anuncia que já é possível tentar, apenas que o envio foi
+  reativado e que a espera pode não ter terminado. O aviso é anunciado
   uma vez (`role="alert"`); a contagem regressiva fica visível sem ser reanunciada a cada segundo
   (`aria-live="off"`); o fim da espera é anunciado com `role="status"` ("Você já pode tentar
   novamente."). Durante a espera, o botão fica `aria-disabled` (continua focável e associado ao
@@ -359,6 +362,20 @@ observabilidade, os riscos reavaliados e o rollback estão em
   armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
   requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
   do armazenamento e operações puladas.
+- **Configuração inválida (risco R1):** fora de ambiente publicado, a API não inicia (correção
+  imediata em desenvolvimento, testes e CI). Em ambiente publicado, a API **continua disponível** e a
+  falha é sinalizada no log apenas com nomes de variáveis e motivos, nunca com valores:
+
+  | Erro                                                                                                                                           | Comportamento                                                                                                                                                                                |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Modo ou armazenamento desconhecido; segredo ausente ou curto; memória em ambiente publicado; URL ou token do Upstash ausentes; URL sem `https` | Limitador **desligado** (nenhuma conexão). Log `[ratelimit] CONFIGURAÇÃO INVÁLIDA: proteção … DESATIVADA` na partida e, no máximo uma vez por minuto por instância, a cada login ou cadastro |
+  | Limite numérico inválido (`RATE_LIMIT_*_MAX`, `_WINDOW_SECONDS`, `TIMEOUT_MS` etc.)                                                            | Só aquele campo usa o padrão aprovado; a proteção continua no modo pedido. Log `configuração parcialmente inválida`                                                                          |
+  | Modo `off` com variáveis do limitador cadastradas (fase de preparação)                                                                         | Nada muda; o log informa `configuração pronta para ativação` ou o que ainda impediria a ativação                                                                                             |
+  | Modo `log`/`enforce` válido                                                                                                                    | Uma linha `[ratelimit] limitador ativo` com o modo e o armazenamento                                                                                                                         |
+
+  Desligar em vez de bloquear é deliberado: sem segredo ou armazenamento confiável, o limitador não
+  consegue proteger nem contar com segurança, e a alternativa seria tirar o jogo do ar.
+
 - **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.

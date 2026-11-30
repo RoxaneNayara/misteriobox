@@ -2,8 +2,8 @@
  * Espera indicada pela API quando há muitas tentativas (HTTP 429, Issue #41).
  *
  * `Retry-After` pode vir em segundos ("30") ou como data HTTP. Valores ausentes ou inválidos usam
- * uma espera padrão; valores muito altos são limitados para não travar a tela por tempo excessivo
- * (a API continua recusando se a espera real for maior).
+ * uma espera padrão; valores muito altos são limitados para não travar a tela por tempo excessivo.
+ * Nesse caso (`capped`), a tela não anuncia que já é possível tentar: a API pode continuar recusando.
  */
 export const DEFAULT_RETRY_AFTER_SECONDS = 60;
 export const MAX_RETRY_AFTER_SECONDS = 15 * 60;
@@ -27,8 +27,28 @@ export function parseRetryAfter(
 
 /** Espera efetiva em segundos: padrão quando ausente; entre 1 s e 15 min. */
 export function normalizeWaitSeconds(seconds: number | undefined): number {
-  if (seconds === undefined || !Number.isFinite(seconds)) return DEFAULT_RETRY_AFTER_SECONDS;
-  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(seconds)));
+  return planWait(seconds).seconds;
+}
+
+export interface WaitPlan {
+  /** Tempo, em segundos, durante o qual a tela suspende o envio (entre 1 s e 15 min). */
+  seconds: number;
+  /**
+   * A espera indicada pela API passa de 15 min (ex.: limite diário de cadastro, até 24 h). A tela
+   * não sabe quando o envio voltará a ser aceito, então não pode anunciar a liberação.
+   */
+  capped: boolean;
+}
+
+export function planWait(seconds: number | undefined): WaitPlan {
+  if (seconds === undefined || !Number.isFinite(seconds)) {
+    return { seconds: DEFAULT_RETRY_AFTER_SECONDS, capped: false };
+  }
+  const wanted = Math.max(1, Math.ceil(seconds));
+  return {
+    seconds: Math.min(MAX_RETRY_AFTER_SECONDS, wanted),
+    capped: wanted > MAX_RETRY_AFTER_SECONDS,
+  };
 }
 
 /** Texto em português, legível por leitores de tela (ex.: "1 minuto e 5 segundos"). */

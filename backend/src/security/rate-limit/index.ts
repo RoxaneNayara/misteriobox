@@ -3,7 +3,12 @@ import { env } from '../../config/env';
 import { HttpErrors } from '../../errors/app-error';
 import { clientIp } from './client-ip';
 import { RateLimiter, type RateLimitDecision, type RequestBudget } from './limiter';
-import type { RateLimitConfig } from './config';
+import {
+  DISABLED_INVALID_CONFIG_MESSAGE,
+  rateLimitConfigSummary,
+  reportRateLimitConfig,
+  type RateLimitConfig,
+} from './config';
 import { MemoryRateLimitStore, type RateLimitStore } from './store';
 import { UpstashRateLimitStore } from './upstash-store';
 
@@ -23,7 +28,32 @@ export function createRateLimitStore(config: RateLimitConfig): RateLimitStore {
   return new MemoryRateLimitStore();
 }
 
+reportRateLimitConfig(env.rateLimit);
 let current = new RateLimiter(env.rateLimit, createRateLimitStore(env.rateLimit));
+
+/** Intervalo mínimo entre lembretes de proteção desativada por configuração inválida (por instância). */
+export const DISABLED_REMINDER_INTERVAL_MS = 60_000;
+let lastDisabledReminder = Number.NEGATIVE_INFINITY;
+
+/**
+ * Com a proteção desativada por configuração inválida, lembra no log (no máximo uma vez por
+ * minuto por instância) a cada login ou cadastro, para que a falha apareça em qualquer janela de
+ * logs, e não só na partida da função.
+ */
+function remindIfDisabledByConfig(limiter: RateLimiter, now = Date.now()): void {
+  if (limiter.config.diagnostics.status !== 'disabled_invalid_config') return;
+  if (now - lastDisabledReminder < DISABLED_REMINDER_INTERVAL_MS) return;
+  lastDisabledReminder = now;
+  console.error(
+    DISABLED_INVALID_CONFIG_MESSAGE,
+    JSON.stringify(rateLimitConfigSummary(limiter.config)),
+  );
+}
+
+/** Reinicia o intervalo dos lembretes (uso exclusivo em testes). */
+export function resetDisabledReminder(): void {
+  lastDisabledReminder = Number.NEGATIVE_INFINITY;
+}
 
 export function currentRateLimiter(): RateLimiter {
   return current;
@@ -61,7 +91,10 @@ function enforce(response: Response, decision: RateLimitDecision): void {
 /** Antes da validação e do bcrypt: tentativas e falhas por IP. */
 export async function loginRequestGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
-  if (!limiter.enabled) return next();
+  if (!limiter.enabled) {
+    remindIfDisabledByConfig(limiter);
+    return next();
+  }
   enforce(
     response,
     await limiter.checkLoginRequest(ipOf(request, response, limiter), budgetOf(response, limiter)),
@@ -72,7 +105,10 @@ export async function loginRequestGuard(request: Request, response: Response, ne
 /** Depois da validação (e-mail normalizado) e antes do bcrypt: falhas por conta. */
 export async function loginAccountGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
-  if (!limiter.enabled) return next();
+  if (!limiter.enabled) {
+    remindIfDisabledByConfig(limiter);
+    return next();
+  }
   enforce(
     response,
     await limiter.checkLoginAccount(String(request.body.email), budgetOf(response, limiter)),
@@ -101,7 +137,10 @@ export async function registerRequestGuard(
   next: NextFunction,
 ) {
   const limiter = current;
-  if (!limiter.enabled) return next();
+  if (!limiter.enabled) {
+    remindIfDisabledByConfig(limiter);
+    return next();
+  }
   enforce(
     response,
     await limiter.checkRegisterRequest(
@@ -115,7 +154,10 @@ export async function registerRequestGuard(
 /** Depois da validação: tentativas de cadastro com o mesmo e-mail. */
 export async function registerEmailGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
-  if (!limiter.enabled) return next();
+  if (!limiter.enabled) {
+    remindIfDisabledByConfig(limiter);
+    return next();
+  }
   enforce(
     response,
     await limiter.checkRegisterEmail(String(request.body.email), budgetOf(response, limiter)),

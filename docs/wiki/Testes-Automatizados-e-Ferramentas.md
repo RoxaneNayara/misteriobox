@@ -32,6 +32,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `persistence-documentation.test.ts`  | A documentação diferencia o Atlas persistente do banco em memória local           |
 | `rate-limit.test.ts`                 | Limitador: limites, espera da conta, modos, orçamento de tempo, disjuntor         |
 | `rate-limit-upstash.test.ts`         | Configuração do Upstash e adaptador com cliente simulado                          |
+| `rate-limit-config-safety.test.ts`   | Configuração inválida do limitador: API disponível e aviso sem valores            |
 
 ### Integração (`backend/tests/integration/`)
 
@@ -48,6 +49,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `database-setup-failures.test.ts`        | Falhas reais de autenticação e permissão com MongoDB protegido por senha       |
 | `rate-limit-auth.test.ts`                | Limitador no login e no cadastro: `429`, `Retry-After`, resposta genérica      |
 | `rate-limit-redis.test.ts`               | Limitador com Redis real (só no CI): atomicidade, expiração, concorrência      |
+| `rate-limit-config-safety.test.ts`       | Login e cadastro sem 429 com configuração inválida; aviso por minuto           |
 
 Exemplo de verificação de concorrência (trecho de `investigation-access-and-rules.test.ts`): oito
 requisições simultâneas para iniciar a mesma missão devem criar uma única tentativa.
