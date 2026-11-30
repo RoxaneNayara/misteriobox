@@ -358,6 +358,20 @@ as variáveis abaixo cadastradas pela responsável.
   armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
   requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
   do armazenamento e operações puladas.
+- **Configuração inválida (risco R1):** fora de ambiente publicado, a API não inicia (correção
+  imediata em desenvolvimento, testes e CI). Em ambiente publicado, a API **continua disponível** e a
+  falha é sinalizada no log apenas com nomes de variáveis e motivos, nunca com valores:
+
+  | Erro                                                                                                                                           | Comportamento                                                                                                                                                                                |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Modo ou armazenamento desconhecido; segredo ausente ou curto; memória em ambiente publicado; URL ou token do Upstash ausentes; URL sem `https` | Limitador **desligado** (nenhuma conexão). Log `[ratelimit] CONFIGURAÇÃO INVÁLIDA: proteção … DESATIVADA` na partida e, no máximo uma vez por minuto por instância, a cada login ou cadastro |
+  | Limite numérico inválido (`RATE_LIMIT_*_MAX`, `_WINDOW_SECONDS`, `TIMEOUT_MS` etc.)                                                            | Só aquele campo usa o padrão aprovado; a proteção continua no modo pedido. Log `configuração parcialmente inválida`                                                                          |
+  | Modo `off` com variáveis do limitador cadastradas (fase de preparação)                                                                         | Nada muda; o log informa `configuração pronta para ativação` ou o que ainda impediria a ativação                                                                                             |
+  | Modo `log`/`enforce` válido                                                                                                                    | Uma linha `[ratelimit] limitador ativo` com o modo e o armazenamento                                                                                                                         |
+
+  Desligar em vez de bloquear é deliberado: sem segredo ou armazenamento confiável, o limitador não
+  consegue proteger nem contar com segurança, e a alternativa seria tirar o jogo do ar.
+
 - **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.
