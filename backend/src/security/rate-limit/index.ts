@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { env } from '../../config/env';
 import { HttpErrors } from '../../errors/app-error';
 import { clientIp } from './client-ip';
-import { RateLimiter, type RateLimitDecision } from './limiter';
+import { RateLimiter, type RateLimitDecision, type RequestBudget } from './limiter';
 import { MemoryRateLimitStore } from './store';
 
 /**
@@ -28,6 +28,15 @@ function ipOf(request: Request, response: Response, limiter: RateLimiter): strin
   return ip;
 }
 
+/** Um único orçamento de tempo por requisição, compartilhado por todas as verificações dela. */
+function budgetOf(response: Response, limiter: RateLimiter): RequestBudget {
+  const known = response.locals.rateLimitBudget as RequestBudget | undefined;
+  if (known) return known;
+  const budget = limiter.startBudget();
+  response.locals.rateLimitBudget = budget;
+  return budget;
+}
+
 /** Recusa com 429, mensagem genérica e `Retry-After`, sem indicar qual limite foi atingido. */
 function enforce(response: Response, decision: RateLimitDecision): void {
   if (decision.allowed) return;
@@ -39,7 +48,10 @@ function enforce(response: Response, decision: RateLimitDecision): void {
 export async function loginRequestGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
   if (!limiter.enabled) return next();
-  enforce(response, await limiter.checkLoginRequest(ipOf(request, response, limiter)));
+  enforce(
+    response,
+    await limiter.checkLoginRequest(ipOf(request, response, limiter), budgetOf(response, limiter)),
+  );
   next();
 }
 
@@ -47,7 +59,10 @@ export async function loginRequestGuard(request: Request, response: Response, ne
 export async function loginAccountGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
   if (!limiter.enabled) return next();
-  enforce(response, await limiter.checkLoginAccount(String(request.body.email)));
+  enforce(
+    response,
+    await limiter.checkLoginAccount(String(request.body.email), budgetOf(response, limiter)),
+  );
   next();
 }
 
@@ -60,8 +75,9 @@ export async function recordLoginOutcome(
   const limiter = current;
   if (!limiter.enabled) return;
   const email = String(request.body.email);
-  if (succeeded) await limiter.recordLoginSuccess(email);
-  else await limiter.recordLoginFailure(ipOf(request, response, limiter), email);
+  const budget = budgetOf(response, limiter);
+  if (succeeded) await limiter.recordLoginSuccess(email, budget);
+  else await limiter.recordLoginFailure(ipOf(request, response, limiter), email, budget);
 }
 
 /** Antes da validação e do bcrypt: cadastros por IP (janela curta e diária). */
@@ -72,7 +88,13 @@ export async function registerRequestGuard(
 ) {
   const limiter = current;
   if (!limiter.enabled) return next();
-  enforce(response, await limiter.checkRegisterRequest(ipOf(request, response, limiter)));
+  enforce(
+    response,
+    await limiter.checkRegisterRequest(
+      ipOf(request, response, limiter),
+      budgetOf(response, limiter),
+    ),
+  );
   next();
 }
 
@@ -80,6 +102,9 @@ export async function registerRequestGuard(
 export async function registerEmailGuard(request: Request, response: Response, next: NextFunction) {
   const limiter = current;
   if (!limiter.enabled) return next();
-  enforce(response, await limiter.checkRegisterEmail(String(request.body.email)));
+  enforce(
+    response,
+    await limiter.checkRegisterEmail(String(request.body.email), budgetOf(response, limiter)),
+  );
   next();
 }

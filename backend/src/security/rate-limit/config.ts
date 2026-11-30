@@ -20,8 +20,13 @@ export interface RateLimitConfig {
   keySecret: string | undefined;
   /** Prefixo por ambiente, para isolar Production, Preview, local e testes. */
   keyPrefix: string;
-  /** Tempo máximo de espera pelo armazenamento antes de deixar a requisição seguir (fail-open). */
+  /**
+   * Orçamento de tempo **total por requisição** para todas as operações do limitador. Esgotado o
+   * orçamento, as operações restantes são puladas e a requisição segue (fail-open).
+   */
   timeoutMs: number;
+  /** Após uma falha do armazenamento, a instância pula o limitador por N segundos (disjuntor). */
+  circuitOpenSeconds: number;
   /** Na Vercel, o IP do cliente vem de `x-vercel-forwarded-for` (cabeçalho controlado pela Vercel). */
   trustVercelHeader: boolean;
   login: {
@@ -97,6 +102,7 @@ export function loadRateLimitConfig(source: EnvSource, deployed: boolean): RateL
     keySecret,
     keyPrefix: `mb:${environment}:rl:`,
     timeoutMs: readPositiveInteger(source, 'RATE_LIMIT_TIMEOUT_MS', 800),
+    circuitOpenSeconds: readPositiveInteger(source, 'RATE_LIMIT_CIRCUIT_OPEN_SECONDS', 10),
     trustVercelHeader: source.VERCEL === '1',
     login: {
       ip: rule(source, 'RATE_LIMIT_LOGIN_IP', 60, 300),

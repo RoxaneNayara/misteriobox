@@ -6,6 +6,15 @@ import type { Clock, CounterState, RateLimitStore } from './store';
 export type RateLimitDecision =
   { allowed: true } | { allowed: false; retryAfterSeconds: number; bucket: string };
 
+/**
+ * Orçamento de tempo de uma requisição: todas as operações do limitador nessa requisição
+ * compartilham o mesmo prazo. Depois de uma falha, as operações seguintes da requisição são puladas.
+ */
+export interface RequestBudget {
+  deadline: number;
+  failed: boolean;
+}
+
 export interface RateLimitMetrics {
   /** Verificações feitas com o limitador ativo (`log` ou `enforce`). */
   checks: number;
@@ -15,6 +24,8 @@ export interface RateLimitMetrics {
   simulatedBlocks: number;
   /** Falhas ou atrasos do armazenamento; a requisição seguiu (fail-open). */
   storeFailures: number;
+  /** Operações puladas por orçamento esgotado, falha anterior na requisição ou disjuntor aberto. */
+  skippedOperations: number;
 }
 
 type Logger = Pick<Console, 'warn' | 'error'>;
@@ -26,13 +37,15 @@ const ALLOW: RateLimitDecision = { allowed: true };
  *
  * - Login: limite de tentativas por IP, de falhas por IP e de falhas por conta. Ao atingir o limite
  *   de falhas da conta, a conta entra em espera curta (uma tentativa a cada
- *   `accountCooldownSeconds`) em vez de ser bloqueada: um atacante não consegue negar o acesso ao
- *   jogador legítimo por mais do que alguns segundos de cada vez. O sucesso zera os contadores da
- *   conta.
+ *   `accountCooldownSeconds`, de qualquer origem) em vez de bloqueio permanente. O sucesso zera os
+ *   contadores da conta. Risco residual: durante um ataque contínuo, o atacante pode ocupar esses
+ *   intervalos e o jogador legítimo pode receber 429 repetidamente até o ataque parar.
  * - Cadastro: limites por IP (curto e diário) e por e-mail.
  * - Chaves com HMAC e prefixo por ambiente; nenhum e-mail ou IP é gravado ou registrado em texto.
- * - Falha ou atraso do armazenamento: a requisição segue (fail-open) e a falha é registrada sem
- *   dados sensíveis.
+ * - Tempo: um único orçamento por requisição (`timeoutMs`) para todas as operações; operações
+ *   independentes rodam em paralelo. Falha ou atraso do armazenamento: a requisição segue
+ *   (fail-open), a falha é registrada sem dados sensíveis e um disjuntor faz a instância pular o
+ *   armazenamento por `circuitOpenSeconds`, sem acumular esperas.
  */
 export class RateLimiter {
   readonly metrics: RateLimitMetrics = {
@@ -40,14 +53,28 @@ export class RateLimiter {
     blocked: 0,
     simulatedBlocks: 0,
     storeFailures: 0,
+    skippedOperations: 0,
   };
 
+  /** Até quando (tempo real) o disjuntor fica aberto após uma falha do armazenamento. */
+  private circuitOpenUntil = 0;
+
+  /**
+   * @param now relógio das janelas de contagem (simulável nos testes)
+   * @param realNow relógio monotônico real, usado no orçamento de tempo e no disjuntor
+   */
   constructor(
     readonly config: RateLimitConfig,
     private readonly store: RateLimitStore,
     private readonly now: Clock = Date.now,
     private readonly logger: Logger = console,
+    private readonly realNow: Clock = () => performance.now(),
   ) {}
+
+  /** Novo orçamento de tempo para uma requisição. */
+  startBudget(): RequestBudget {
+    return { deadline: this.realNow() + this.config.timeoutMs, failed: false };
+  }
 
   get enabled(): boolean {
     return this.config.mode !== 'off';
@@ -61,79 +88,101 @@ export class RateLimiter {
     return `${this.config.keyPrefix}${bucket}:${digest}`;
   }
 
-  async checkLoginRequest(ip: string): Promise<RateLimitDecision> {
+  async checkLoginRequest(ip: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
     const { ip: ipRule, ipFailures } = this.config.login;
-    const attempts = await this.safe(() =>
-      this.store.increment(this.key('login-ip', ip), ipRule.windowSeconds * 1000),
-    );
-    const failures = await this.safe(() => this.store.get(this.key('login-ip-fail', ip)));
+    const [attempts, failures] = await Promise.all([
+      this.safe(
+        () => this.store.increment(this.key('login-ip', ip), ipRule.windowSeconds * 1000),
+        budget,
+      ),
+      this.safe(() => this.store.get(this.key('login-ip-fail', ip)), budget),
+    ]);
     return this.decide([
       this.overLimit('login-ip', attempts, ipRule.max, false),
       this.overLimit('login-ip-fail', failures, ipFailures.max, true),
     ]);
   }
 
-  async checkLoginAccount(email: string): Promise<RateLimitDecision> {
+  async checkLoginAccount(email: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
     const account = normalizeEmail(email);
     const { accountFailures, accountCooldownSeconds } = this.config.login;
-    const failures = await this.safe(() => this.store.get(this.key('login-account-fail', account)));
+    const failures = await this.safe(
+      () => this.store.get(this.key('login-account-fail', account)),
+      budget,
+    );
     if (!failures || failures.count < accountFailures.max) return ALLOW;
-    // Limite de falhas atingido: espera curta entre tentativas, nunca bloqueio rígido.
-    const cooldown = await this.safe(() =>
-      this.store.increment(
-        this.key('login-account-cooldown', account),
-        accountCooldownSeconds * 1000,
-      ),
+    // Limite de falhas atingido: uma tentativa por intervalo, vinda de qualquer origem (sem bloqueio
+    // permanente). Risco residual: sob ataque contínuo, o atacante pode ocupar esses intervalos.
+    const cooldown = await this.safe(
+      () =>
+        this.store.increment(
+          this.key('login-account-cooldown', account),
+          accountCooldownSeconds * 1000,
+        ),
+      budget,
     );
     return this.decide([this.overLimit('login-account-cooldown', cooldown, 1, false)]);
   }
 
-  async recordLoginFailure(ip: string, email: string): Promise<void> {
+  async recordLoginFailure(ip: string, email: string, budget = this.startBudget()): Promise<void> {
     if (!this.enabled) return;
     const { ipFailures, accountFailures } = this.config.login;
-    await this.safe(() =>
-      this.store.increment(this.key('login-ip-fail', ip), ipFailures.windowSeconds * 1000),
-    );
-    await this.safe(() =>
-      this.store.increment(
-        this.key('login-account-fail', normalizeEmail(email)),
-        accountFailures.windowSeconds * 1000,
+    await Promise.all([
+      this.safe(
+        () => this.store.increment(this.key('login-ip-fail', ip), ipFailures.windowSeconds * 1000),
+        budget,
       ),
-    );
+      this.safe(
+        () =>
+          this.store.increment(
+            this.key('login-account-fail', normalizeEmail(email)),
+            accountFailures.windowSeconds * 1000,
+          ),
+        budget,
+      ),
+    ]);
   }
 
-  async recordLoginSuccess(email: string): Promise<void> {
+  async recordLoginSuccess(email: string, budget = this.startBudget()): Promise<void> {
     if (!this.enabled) return;
     const account = normalizeEmail(email);
-    await this.safe(() => this.store.reset(this.key('login-account-fail', account)));
-    await this.safe(() => this.store.reset(this.key('login-account-cooldown', account)));
+    await Promise.all([
+      this.safe(() => this.store.reset(this.key('login-account-fail', account)), budget),
+      this.safe(() => this.store.reset(this.key('login-account-cooldown', account)), budget),
+    ]);
   }
 
-  async checkRegisterRequest(ip: string): Promise<RateLimitDecision> {
+  async checkRegisterRequest(ip: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
     const { ip: shortRule, ipDaily } = this.config.register;
-    const short = await this.safe(() =>
-      this.store.increment(this.key('register-ip', ip), shortRule.windowSeconds * 1000),
-    );
-    const daily = await this.safe(() =>
-      this.store.increment(this.key('register-ip-daily', ip), ipDaily.windowSeconds * 1000),
-    );
+    const [short, daily] = await Promise.all([
+      this.safe(
+        () => this.store.increment(this.key('register-ip', ip), shortRule.windowSeconds * 1000),
+        budget,
+      ),
+      this.safe(
+        () => this.store.increment(this.key('register-ip-daily', ip), ipDaily.windowSeconds * 1000),
+        budget,
+      ),
+    ]);
     return this.decide([
       this.overLimit('register-ip', short, shortRule.max, false),
       this.overLimit('register-ip-daily', daily, ipDaily.max, false),
     ]);
   }
 
-  async checkRegisterEmail(email: string): Promise<RateLimitDecision> {
+  async checkRegisterEmail(email: string, budget = this.startBudget()): Promise<RateLimitDecision> {
     if (!this.enabled) return ALLOW;
     const { email: emailRule } = this.config.register;
-    const attempts = await this.safe(() =>
-      this.store.increment(
-        this.key('register-email', normalizeEmail(email)),
-        emailRule.windowSeconds * 1000,
-      ),
+    const attempts = await this.safe(
+      () =>
+        this.store.increment(
+          this.key('register-email', normalizeEmail(email)),
+          emailRule.windowSeconds * 1000,
+        ),
+      budget,
     );
     return this.decide([this.overLimit('register-email', attempts, emailRule.max, false)]);
   }
@@ -181,8 +230,20 @@ export class RateLimiter {
     return strongest;
   }
 
-  /** Executa uma operação no armazenamento com tempo limite; em falha, devolve `undefined`. */
-  private async safe<T>(operation: () => Promise<T>): Promise<T | undefined> {
+  /**
+   * Executa uma operação no armazenamento dentro do orçamento da requisição. Devolve `undefined`
+   * (a requisição segue) quando o disjuntor está aberto, quando a requisição já teve uma falha,
+   * quando o orçamento acabou ou quando a operação falha ou excede o tempo restante.
+   */
+  private async safe<T>(
+    operation: () => Promise<T>,
+    budget: RequestBudget,
+  ): Promise<T | undefined> {
+    const remaining = budget.deadline - this.realNow();
+    if (this.realNow() < this.circuitOpenUntil || budget.failed || remaining <= 0) {
+      this.metrics.skippedOperations += 1;
+      return undefined;
+    }
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
@@ -190,17 +251,22 @@ export class RateLimiter {
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(Object.assign(new Error('timeout'), { name: 'RateLimitTimeout' })),
-            this.config.timeoutMs,
+            remaining,
           );
         }),
       ]);
     } catch (error) {
       this.metrics.storeFailures += 1;
-      const { name, code } = describeDatabaseError(error);
-      this.logger.error(
-        '[ratelimit] armazenamento indisponível; requisição liberada (fail-open):',
-        JSON.stringify({ name, code }),
-      );
+      const alreadyFailed = budget.failed;
+      budget.failed = true;
+      this.circuitOpenUntil = this.realNow() + this.config.circuitOpenSeconds * 1000;
+      if (!alreadyFailed) {
+        const { name, code } = describeDatabaseError(error);
+        this.logger.error(
+          '[ratelimit] armazenamento indisponível; requisição liberada (fail-open):',
+          JSON.stringify({ name, code, circuitOpenSeconds: this.config.circuitOpenSeconds }),
+        );
+      }
       return undefined;
     } finally {
       if (timer) clearTimeout(timer);

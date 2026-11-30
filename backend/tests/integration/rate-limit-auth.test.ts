@@ -240,3 +240,78 @@ describe('IP de origem', () => {
     expectRateLimited(await register('10.0.0.3'));
   });
 });
+
+describe('Concorrência entre atacante e jogador legítimo (risco residual documentado)', () => {
+  async function pushToCooldown(email: string) {
+    for (const ip of ['203.0.113.101', '203.0.113.102', '203.0.113.103']) {
+      expect((await login(ip, email, 'SenhaErrada1')).status).toBe(401);
+    }
+  }
+
+  it('no mesmo instante, só uma tentativa (atacante ou jogador) ocupa o intervalo da conta', async () => {
+    install();
+    const email = uniqueEmail();
+    await register('198.51.100.110', email);
+    await pushToCooldown(email);
+    const responses = await Promise.all([
+      ...[1, 2, 3, 4, 5].map((n) => login(`203.0.113.${110 + n}`, email, 'SenhaErrada1')),
+      login('198.51.100.110', email),
+    ]);
+    const passed = responses.filter((response) => response.status !== 429);
+    expect(passed).toHaveLength(1);
+    responses.filter((response) => response.status === 429).forEach(expectRateLimited);
+  });
+
+  it('ataque contínuo: o jogador pode receber 429 repetidamente enquanto o ataque durar', async () => {
+    install();
+    const email = uniqueEmail();
+    await register('198.51.100.120', email);
+    await pushToCooldown(email);
+    for (let cycle = 1; cycle <= 4; cycle += 1) {
+      now += 31_000;
+      // O atacante chega primeiro a cada novo intervalo e ocupa a única tentativa.
+      expect((await login(`203.0.113.${120 + cycle}`, email, 'SenhaErrada1')).status).toBe(401);
+      expect(expectRateLimited(await login('198.51.100.120', email))).toBeLessThanOrEqual(30);
+    }
+    // Quando o ataque para, o jogador entra no intervalo seguinte e os contadores são zerados.
+    now += 31_000;
+    expect((await login('198.51.100.120', email)).status).toBe(200);
+    expect((await login('203.0.113.130', email, 'SenhaErrada1')).status).toBe(401);
+  });
+});
+
+describe('Tempo limite real com o armazenamento sem resposta', () => {
+  it('cadastro e login respondem dentro do orçamento e o disjuntor evita novas esperas', async () => {
+    let calls = 0;
+    const hanging: RateLimitStore = {
+      increment: () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+      get: () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+      reset: () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+    };
+    install({ timeoutMs: 300, circuitOpenSeconds: 10 }, hanging);
+    const email = uniqueEmail();
+
+    const startedRegister = performance.now();
+    expect((await register('203.0.113.140', email)).status).toBe(201);
+    const registerElapsed = performance.now() - startedRegister;
+    expect(registerElapsed).toBeGreaterThanOrEqual(290);
+    expect(registerElapsed).toBeLessThan(1_500);
+    const callsAfterFirst = calls;
+
+    // Disjuntor aberto: as próximas requisições não esperam o armazenamento.
+    const startedLogin = performance.now();
+    expect((await login('203.0.113.140', email, 'SenhaErrada1')).status).toBe(401);
+    expect((await login('203.0.113.140', email)).status).toBe(200);
+    expect(performance.now() - startedLogin).toBeLessThan(registerElapsed);
+    expect(calls).toBe(callsAfterFirst);
+  });
+});

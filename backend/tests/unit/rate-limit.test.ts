@@ -307,3 +307,80 @@ describe('Modos e falhas do armazenamento', () => {
     expect(JSON.stringify(logger.error.mock.calls)).toContain('RateLimitTimeout');
   });
 });
+
+describe('Orçamento de tempo por requisição e disjuntor (tempo real)', () => {
+  const sleepingStore = (delayMs: number, calls: { count: number }): RateLimitStore => {
+    const wait = <T>(value: T) =>
+      new Promise<T>((resolve) => {
+        calls.count += 1;
+        setTimeout(() => resolve(value), delayMs);
+      });
+    return {
+      increment: () => wait({ count: 1, resetAt: Date.now() + 60_000 }),
+      get: () => wait(null),
+      reset: () => wait(undefined),
+    };
+  };
+
+  it('um armazenamento lento não acumula esperas: a requisição inteira respeita um só orçamento', async () => {
+    const calls = { count: 0 };
+    const limiter = new RateLimiter(
+      { ...testConfig(), timeoutMs: 300 },
+      sleepingStore(5_000, calls),
+      Date.now,
+      { warn: vi.fn(), error: vi.fn() },
+    );
+    const budget = limiter.startBudget();
+    const started = performance.now();
+    await limiter.checkLoginRequest('198.51.100.40', budget);
+    await limiter.checkLoginAccount('alvo@example.com', budget);
+    await limiter.recordLoginFailure('198.51.100.40', 'alvo@example.com', budget);
+    const elapsed = performance.now() - started;
+    // Antes: até 800 ms por operação (5 operações). Agora: um único prazo para a requisição.
+    expect(elapsed).toBeGreaterThanOrEqual(290);
+    expect(elapsed).toBeLessThan(800);
+    // Só as 2 operações paralelas da primeira verificação chegaram ao armazenamento.
+    expect(calls.count).toBe(2);
+    expect(limiter.metrics.skippedOperations).toBe(3);
+  });
+
+  it('operações independentes rodam em paralelo', async () => {
+    const calls = { count: 0 };
+    const limiter = new RateLimiter(
+      { ...testConfig(), timeoutMs: 2_000 },
+      sleepingStore(200, calls),
+    );
+    const started = performance.now();
+    await limiter.checkRegisterRequest('198.51.100.41');
+    expect(calls.count).toBe(2);
+    expect(performance.now() - started).toBeLessThan(380);
+  });
+
+  it('disjuntor: após uma falha, a instância pula o armazenamento e volta depois do intervalo', async () => {
+    let real = 0;
+    const store = {
+      increment: vi.fn(() =>
+        Promise.reject(Object.assign(new Error('down'), { code: 'ECONNRESET' })),
+      ),
+      get: vi.fn(() => Promise.reject(new Error('down'))),
+      reset: vi.fn(() => Promise.reject(new Error('down'))),
+    };
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const limiter = new RateLimiter(
+      { ...testConfig(), circuitOpenSeconds: 10 },
+      store,
+      Date.now,
+      logger,
+      () => real,
+    );
+    expect((await limiter.checkRegisterRequest('198.51.100.42')).allowed).toBe(true);
+    const callsAfterFailure = store.increment.mock.calls.length;
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    real += 9_000;
+    expect((await limiter.checkRegisterRequest('198.51.100.42')).allowed).toBe(true);
+    expect(store.increment.mock.calls.length).toBe(callsAfterFailure);
+    real += 2_000;
+    await limiter.checkRegisterRequest('198.51.100.42');
+    expect(store.increment.mock.calls.length).toBeGreaterThan(callsAfterFailure);
+  });
+});

@@ -321,9 +321,15 @@ enquanto não houver armazenamento compartilhado e aprovação explícita.
 | Cadastro | IP                     | 40 / 10 min e 100 / 24 h                             | Todas as tentativas                |
 | Cadastro | E-mail (HMAC)          | 5 / 1 h                                              | Todas as tentativas                |
 
-- **Sem bloqueio rígido por conta:** ao atingir o limite de falhas, a conta aceita uma tentativa a
-  cada 30 s, vinda de qualquer IP. Um atacante não consegue impedir o jogador legítimo de entrar por
-  mais que alguns segundos.
+- **Sem bloqueio permanente por conta:** ao atingir o limite de falhas, a conta aceita uma tentativa
+  a cada 30 s, vinda de qualquer IP; o login bem-sucedido zera os contadores. **Risco residual
+  (testado):** durante um ataque **contínuo**, o atacante pode ocupar cada intervalo de 30 s e o
+  jogador legítimo pode receber `429` repetidamente **enquanto o ataque durar** — não há garantia de
+  espera máxima de 30 s nesse cenário. Quando o ataque para, o jogador entra no intervalo seguinte.
+  Um único IP consegue sustentar esse ritmo (1 tentativa a cada 30 s = 30 falhas em 15 min, o limite
+  de falhas por IP). Mitigações possíveis, ainda **não implementadas** e dependentes de decisão:
+  permitir a tentativa de origens que já entraram com sucesso nessa conta (dispositivo ou IP
+  conhecido), avisar o jogador por e-mail ou exigir um desafio adicional.
 - **Resposta:** `429 RATE_LIMITED`, mensagem genérica e `Retry-After`, sem indicar qual limite foi
   atingido; e-mails inexistentes recebem o mesmo tratamento.
 - **IP:** na Vercel, `x-vercel-forwarded-for` (a Vercel sobrescreve o IP encaminhado e não repassa
@@ -331,9 +337,14 @@ enquanto não houver armazenamento compartilhado e aprovação explícita.
   por `/64`.
 - **Chaves:** HMAC-SHA256 com `RATE_LIMIT_KEY_SECRET` (segredo próprio) e prefixo por ambiente
   (`mb:production:`, `mb:preview:`, `mb:local:`). Nenhum e-mail ou IP é gravado ou registrado em texto.
-- **Falhas:** tempo limite de 800 ms; em falha ou atraso, a requisição segue (_fail-open_) e o log
-  registra só o tipo e o código do erro. Métricas no processo: verificações, recusas, bloqueios
-  simulados (modo `log`) e falhas do armazenamento.
+- **Tempo e falhas:** um **orçamento total de 800 ms por requisição** (`RATE_LIMIT_TIMEOUT_MS`),
+  compartilhado por todas as operações do limitador nessa requisição; operações independentes rodam
+  em paralelo. Na primeira falha ou atraso, as operações restantes da requisição são puladas e ela
+  segue (_fail-open_). Um **disjuntor** faz a instância pular o armazenamento por 10 s
+  (`RATE_LIMIT_CIRCUIT_OPEN_SECONDS`), para que requisições seguintes não esperem de novo enquanto o
+  armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
+  requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
+  do armazenamento e operações puladas.
 - **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.
