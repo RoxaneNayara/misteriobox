@@ -95,6 +95,7 @@ export function LoginPage() {
           finished={retry.finished}
           initialSeconds={retry.initialSeconds}
           remaining={retry.remaining}
+          capped={retry.capped}
         />
 
         <form className="form" onSubmit={handleSubmit} noValidate data-testid="login-form">
