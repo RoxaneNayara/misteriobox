@@ -30,6 +30,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `database-error-diagnostics.test.ts` | Log seguro de falhas do banco (sem URI, usuário ou senha)                         |
 | `log-safety.test.ts`                 | Senhas demonstrativas nunca exibidas; erros inesperados sem dados em produção     |
 | `persistence-documentation.test.ts`  | A documentação diferencia o Atlas persistente do banco em memória local           |
+| `rate-limit-config-safety.test.ts`   | Configuração inválida do limitador: API disponível e aviso sem valores            |
 
 ### Integração (`backend/tests/integration/`)
 
@@ -44,6 +45,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `vercel-handler.test.ts`                 | Função serverless: rotas, Swagger e catálogo                                   |
 | `vercel-handler-unavailable.test.ts`     | Resposta `503` com log seguro quando o banco está indisponível                 |
 | `database-setup-failures.test.ts`        | Falhas reais de autenticação e permissão com MongoDB protegido por senha       |
+| `rate-limit-config-safety.test.ts`       | Login e cadastro sem 429 com configuração inválida; aviso por minuto           |
 
 Exemplo de verificação de concorrência (trecho de `investigation-access-and-rules.test.ts`): oito
 requisições simultâneas para iniciar a mesma missão devem criar uma única tentativa.
