@@ -8,7 +8,9 @@ import type { Clock, CounterState, RateLimitStore } from './store';
  * atômica, então requisições simultâneas de instâncias serverless diferentes nunca perdem
  * incrementos nem criam janelas duplicadas.
  *
- * Comandos cobrados pelo Upstash (o `EVAL` e os comandos internos):
+ * Comandos por operação, segundo o **modelo de contagem** adotado (baseado na documentação de custos
+ * do Upstash, que contabiliza o `EVAL` e os comandos internos do script). É uma estimativa: o
+ * faturamento real só pode ser confirmado no serviço gerenciado.
  * - `increment`: EVAL + INCR + PEXPIRE (1º da janela) ou EVAL + INCR + PTTL (demais) = 3;
  * - `get`: EVAL + GET (contador inexistente) = 2, ou EVAL + GET + PTTL = 3;
  * - `reset`: DEL = 1.

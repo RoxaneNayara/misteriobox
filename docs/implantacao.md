@@ -362,8 +362,13 @@ as variáveis abaixo cadastradas pela responsável.
   Em ambiente publicado, o armazenamento em memória continua recusado. Os valores nunca aparecem em
   mensagens ou logs. Com `off`, nenhuma conexão é aberta.
 
-**Consumo de comandos por requisição** (contado pelo teste de integração com Redis real no CI; o
-Upstash cobra o `EVAL` e os comandos internos do script):
+**Consumo estimado de comandos por requisição.** Os números abaixo vêm de um **modelo de contagem**,
+não de faturamento medido. O modelo segue a documentação de custos do Upstash (o `EVAL` e cada
+comando interno do script contam) e soma, a cada operação, os comandos do ramo que o script realmente
+executou no Redis (por exemplo, `INCR` + `PEXPIRE` num contador novo). Os valores foram verificados
+por asserção contra **Redis real no CI** (emulador da API REST do Upstash), mas **o faturamento real
+do serviço gerenciado não foi medido**: deve ser conferido no console do Upstash durante o modo
+`log`, antes de ativar o bloqueio.
 
 | Requisição                               | Comandos                     |
 | ---------------------------------------- | ---------------------------- |
@@ -373,8 +378,8 @@ Upstash cobra o `EVAL` e os comandos internos do script):
 | Login bem-sucedido sem falhas anteriores | 9                            |
 | Login durante a espera da conta          | +3 (incremento do intervalo) |
 
-O plano gratuito tem **500 mil comandos/mês**: cerca de 38 mil logins com falha, 55 mil logins
-bem-sucedidos ou 55 mil cadastros. Sob ataque, o consumo cresce com o volume do atacante; se a cota
+Pela estimativa, os **500 mil comandos/mês** do plano gratuito equivalem a cerca de 38 mil logins com
+falha, 55 mil logins bem-sucedidos ou 55 mil cadastros. Sob ataque, o consumo cresce com o volume do atacante; se a cota
 acabar, o armazenamento passa a recusar comandos, o limitador entra em _fail-open_ e o jogo continua
 disponível (sem proteção até a cota renovar). A regra opcional do Vercel WAF reduz esse risco.
 

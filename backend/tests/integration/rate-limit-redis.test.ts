@@ -69,7 +69,11 @@ async function keysWith(prefix: string): Promise<string[]> {
   return found;
 }
 
-/** Cliente real com contagem dos comandos cobrados pelo Upstash (EVAL + internos, DEL). */
+/**
+ * Cliente real com contagem de comandos pelo **modelo de contagem** (EVAL + comandos internos de
+ * cada ramo do script, e DEL). Estimativa verificada contra o Redis real; não é a medição do
+ * faturamento do Upstash, que só existe no serviço gerenciado.
+ */
 function countingClient() {
   const client = new Redis({
     url: URL!,
@@ -335,7 +339,7 @@ describe.skipIf(!URL || !TOKEN)('Limitador com Upstash Redis real (emulador REST
     expect(ok.headers['retry-after']).toBeUndefined();
   });
 
-  it('consumo de comandos por requisição (medido no cliente real)', async () => {
+  it('consumo estimado de comandos por requisição (modelo de contagem, Redis real)', async () => {
     const measure = async (action: () => Promise<unknown>) => {
       const { usage } = install();
       await action();
@@ -357,7 +361,7 @@ describe.skipIf(!URL || !TOKEN)('Limitador com Upstash Redis real (emulador REST
     // Sucesso sem falhas anteriores na conta: 3 + 2 + 2 + 2 = 9.
     expect(loginFirst).toBe(9);
     console.info(
-      '[consumo]',
+      '[consumo estimado]',
       JSON.stringify({
         cadastro: register1,
         loginFalha: loginFailure,
