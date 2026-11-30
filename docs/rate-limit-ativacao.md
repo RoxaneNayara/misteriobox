@@ -59,7 +59,7 @@ Toda mudança de variável na Vercel só vale depois de um **novo deploy**.
 | Consumo da cota                                    | Painel do Upstash: requisições por dia (últimos 5 dias), comandos mais usados, vazão e número de chaves                                                                                                                                         | Sim, para a cota                                                                           |
 | Bloqueio de jogadores legítimos                    | Sem correlação possível (não registramos IP nem e-mail); só os contadores afetados nos logs de 1 hora                                                                                                                                           | **Não**                                                                                    |
 
-### Proposta de melhoria (requer aprovação; não implementada)
+### Proposta de melhoria (desenvolvimento aprovado em 30/11/2026, em PR próprio; ainda não integrada)
 
 1. **Eventos estruturados:** uma linha JSON por evento (`event`: `simulated_block`, `block`, `store_failure`, `circuit_open`), com `bucket`, `mode`, ambiente e `limiterMs` (tempo gasto pelo limitador). Sem IP, e-mail, chave, URL ou token. `circuit_open` registrado só na transição fechado → aberto.
 2. **Contadores diários agregados no próprio Redis:** `HINCRBY` em `mb:<ambiente>:rl:metrics:<AAAA-MM-DD>`, com campos por evento e contador, e expiração de 35 dias. Podem ser consultados no painel do Upstash e sobrevivem à retenção de 1 hora da Vercel.
@@ -99,7 +99,7 @@ confirma que o deploy com as variáveis novas não quebra nada.
    - [ ] Painel do Upstash → Usage: o número de chaves (Key Space) aumentou e aparecem os comandos `EVAL` e `DEL`, o que confirma que o limitador chegou ao Redis.
 3. **Observação de no mínimo 7 dias**, incluindo um fim de semana e qualquer evento previsto com muitos jogadores na mesma rede:
    - logs da Vercel em janelas de até 1 hora, nos horários de uso;
-   - painel do Upstash diariamente (Daily Request; latência p50/p99; erros).
+   - painel do Upstash diariamente (tendência no Daily Request; consumo efetivo do período; latência p50/p99; erros).
 
 **Proibido nesta fase:** testes de força bruta ou de carga contra a produção. Para ver um `429`
 real, use o ambiente local ou o emulador.
@@ -108,14 +108,75 @@ real, use o ambiente local ou o emulador.
 
 Todos precisam ser atendidos e registrados na Issue #41:
 
-| #   | Critério                                                                                                                                              | Como verificar                                                         |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| E1  | ≥ 7 dias em `log` sem incidente do jogo                                                                                                               | Histórico de deploys; smoke test somente leitura 8/8 ao fim do período |
-| E2  | Redis estável: nenhum `armazenamento indisponível` nas janelas observadas; nenhum `ERR max requests limit exceeded`; p99 do serviço ≤ 50 ms no painel | Logs da Vercel; painel do Upstash                                      |
-| E3  | Consumo projetado ≤ 50% da cota gratuita (≤ 250 mil comandos/mês)                                                                                     | Soma de Daily Request × 30 no painel                                   |
-| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`             | Logs e, se aprovada, os contadores diários da proposta (seção 3)       |
-| E5  | Aviso acima de 15 min tratado (seção 6, R3)                                                                                                           | PR integrado                                                           |
-| E6  | Aprovação explícita da responsável                                                                                                                    | Comentário na Issue #41                                                |
+| #   | Critério                                                                                                                                                                                                                         | Como verificar                                                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| E1  | ≥ 7 dias em `log` sem incidente do jogo                                                                                                                                                                                          | Histórico de deploys; smoke test somente leitura 8/8 ao fim do período               |
+| E2  | Redis estável: nenhum `armazenamento indisponível` nas janelas observadas; nenhum `ERR max requests limit exceeded`; latência dentro dos limites **provisórios** de [E2 em detalhe](#e2-em-detalhe-latência-limites-provisórios) | Logs da Vercel; painel do Upstash                                                    |
+| E3  | Consumo **efetivo contabilizado pelo Upstash**, projetado para 30 dias, ≤ 50% da cota gratuita (≤ 250 mil comandos/mês), e coerente com a estimativa                                                                             | Ver [E3 em detalhe](#e3-em-detalhe-requisições-comandos-estimados-e-consumo-efetivo) |
+| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`                                                                                        | Logs e, se aprovada, os contadores diários da proposta (seção 3)                     |
+| E5  | Aviso acima de 15 min tratado (seção 6, R3)                                                                                                                                                                                      | PR integrado                                                                         |
+| E6  | Aprovação explícita da responsável                                                                                                                                                                                               | Comentário na Issue #41                                                              |
+
+#### E2 em detalhe: latência (limites provisórios)
+
+Os valores abaixo são **provisórios**. Eles servem como ponto de partida e devem ser recalibrados
+com a latência real medida na primeira semana em `log`, conforme a região escolhida para o banco e
+para a função. A recalibração deve ser registrada na Issue #41 antes do `enforce`.
+
+- **O que cada número mede:**
+  - **Latência do serviço no painel do Upstash (p50/p99):** tempo de processamento dentro do Upstash.
+    Não inclui a rede entre a função da Vercel e o banco, nem o HTTPS da API REST.
+  - **Tempo gasto pelo limitador na requisição:** é o que afeta o jogador. Hoje só é visível pela
+    duração total da função. Com a proposta R2, passa a ser medido em `limiterMs`.
+- **Por que 50 ms no p99 do serviço:** os comandos do limitador são pequenos (`EVAL` com
+  `INCR`/`PEXPIRE`/`PTTL` e `DEL` em uma chave). No servidor, devem levar poucos milissegundos.
+  Um p99 acima de 50 ms indica degradação do serviço ou do plano, e não da rede. O valor é uma
+  margem conservadora, não um dado medido neste projeto.
+- **Limite de referência do tempo do limitador (com R2):** p95 de `limiterMs` ≤ 200 ms,
+  também **provisório**:
+  - um login faz até três rodadas de comandos em sequência (verificação por IP, verificação da conta
+    e registro do resultado);
+  - o orçamento total é de 800 ms;
+  - 200 ms deixam folga de quatro vezes antes de o orçamento se esgotar.
+
+  Se a função e o banco ficarem em regiões diferentes, a rede pode, sozinha, consumir boa parte
+  desse valor. Nesse caso, mova o banco para perto da função ou recalibre o limite com
+  justificativa.
+
+- **Sinal objetivo, independente de calibração:** ocorrências de `RateLimitTimeout` (orçamento de
+  800 ms esgotado) nos logs. Qualquer ocorrência recorrente bloqueia o `enforce` até ser explicada.
+
+#### E3 em detalhe: requisições, comandos estimados e consumo efetivo
+
+São três grandezas diferentes, que **não podem ser trocadas entre si**.
+
+| Grandeza               | O que é                                                                                                                                                            | Fonte                                                                                                                    | Uso                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| **Requisições**        | Chamadas a `POST /api/auth/login` e `POST /api/auth/register`                                                                                                      | Observabilidade da Vercel (se o plano mostrar contagem por rota) ou, com R2, os contadores `checks`                      | Entrada do modelo                       |
+| **Comandos estimados** | Requisições × comandos por tipo (tabela de [`implantacao.md` §7.1](implantacao.md#71-limitador-de-tentativas-de-login-e-cadastro-issue-41): 9 a 13 por requisição) | Modelo de contagem verificado contra Redis real no CI, **não** contra a cobrança                                         | Previsão e verificação de coerência     |
+| **Consumo efetivo**    | O que o Upstash contabiliza contra a cota do plano                                                                                                                 | Indicador de uso do período mostrado pelo próprio Upstash (anote o nome exato do indicador e a data na primeira leitura) | **Único valor aceito como comprovação** |
+
+O gráfico diário do painel (Daily Request) serve para acompanhar a tendência. **Não** deve ser
+usado sozinho como comprovação: antes, confirme que ele soma o mesmo que o indicador de consumo
+do período. Até essa confirmação, o critério usa o consumo efetivo.
+
+**Como avaliar o E3:**
+
+1. Anote o consumo efetivo no início do modo `log` (C₀) e depois de pelo menos 7 dias (C₁), com
+   as datas.
+2. Calcule a projeção mensal: `(C₁ − C₀) ÷ dias × 30`. A projeção precisa ficar ≤ 250 mil.
+3. Coerência: compare `C₁ − C₀` com os comandos estimados do mesmo período.
+   - Diferença de até **±50%**: o modelo é aceitável.
+   - Diferença maior: investigue antes do `enforce`. Causas possíveis:
+     - comandos fora do limitador;
+     - outro ambiente usando o mesmo banco (procure chaves `mb:preview:`);
+     - contagem do `EVAL` diferente da documentada.
+
+   Registre a explicação na #41.
+
+4. Sem contagem de requisições confiável, **não há como fazer a verificação de coerência**. Nesse
+   caso, o E3 só é atendido com a observabilidade da proposta R2, ou com uma decisão explícita da
+   responsável de aceitar apenas o limite de 250 mil.
 
 ### Fase 3 — `enforce`
 
@@ -135,15 +196,15 @@ Todos precisam ser atendidos e registrados na Issue #41:
 
 ## 6. Riscos reavaliados e recomendações
 
-| #   | Risco                                                                       | Avaliação                                                                                                                                                                                           | Recomendação                                                                                                                                                                                                                                                             |
-| --- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| R1  | **Configuração inválida derruba a API inteira**                             | A validação roda quando a função carrega (fail-fast); um erro no limitador afeta login, catálogo e investigações                                                                                    | **Antes do `log`:** em ambiente publicado, configuração inválida do limitador → limitador `off` com log de erro, sem derrubar o restante. Requer aprovação (muda o comportamento de validação). Enquanto isso: ativação em fases, smoke test imediato e Instant Rollback |
-| R2  | **Observabilidade insuficiente no Hobby** (logs por 1 hora, sem Log Drains) | Os critérios E2 e E4 dependem de observação manual frágil                                                                                                                                           | **Antes do `log`:** proposta da seção 3 (eventos estruturados e contadores diários no Redis). Requer aprovação                                                                                                                                                           |
-| R3  | **Espera acima de 15 min no frontend**                                      | O limite diário de cadastro por IP (janela de 24 h) pode devolver `Retry-After` de até 86.400 s. A tela libera em 15 min e mostra "Você já pode tentar novamente", mas a API responde `429` de novo | **Antes do `enforce`:** quando a espera for limitada, mostrar "Tente novamente mais tarde" e não "já pode tentar". Ajuste pequeno no frontend, a ser aprovado                                                                                                            |
-| R4  | Ataque contínuo ocupando a espera da conta                                  | Documentado e testado (etapa 1): o jogador pode receber `429` enquanto o ataque durar                                                                                                               | Após dados do modo `log`, avaliar permitir origens que já entraram com sucesso. Issue separada, se aprovada                                                                                                                                                              |
-| R5  | Redis indisponível                                                          | Fail-open dentro de 800 ms, disjuntor de 10 s; o jogo continua, sem proteção                                                                                                                        | Aceito. Monitorar pelo log e pelo painel                                                                                                                                                                                                                                 |
-| R6  | Cota gratuita esgotada                                                      | Comandos recusados (`ERR max requests limit exceeded`) → fail-open; sem cobrança sem meio de pagamento                                                                                              | Critério E3; regra opcional do Vercel WAF contra inundação; **não** cadastrar cartão sem decisão                                                                                                                                                                         |
-| R7  | IP compartilhado (sala de aula, NAT)                                        | Limites altos por IP (60 logins / 5 min; 40 cadastros / 10 min)                                                                                                                                     | Durante eventos, manter o modo `log` ou aumentar temporariamente `RATE_LIMIT_REGISTER_IP_MAX` (exige novo deploy)                                                                                                                                                        |
+| #   | Risco                                                                       | Avaliação                                                                                                                                                                                           | Recomendação                                                                                                                                                                                                                                                                                                                                               |
+| --- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | **Configuração inválida derruba a API inteira**                             | A validação roda quando a função carrega (fail-fast); um erro no limitador afeta login, catálogo e investigações                                                                                    | **Antes do `log`:** em ambiente publicado, configuração inválida do limitador → limitador `off` com log de erro, sem derrubar o restante. Desenvolvimento aprovado em 30/11/2026 (PR próprio, ainda não integrado), sem esconder a falha: aviso explícito de proteção desativada. Enquanto isso: ativação em fases, smoke test imediato e Instant Rollback |
+| R2  | **Observabilidade insuficiente no Hobby** (logs por 1 hora, sem Log Drains) | Os critérios E2 e E4 dependem de observação manual frágil                                                                                                                                           | **Antes do `log`:** proposta da seção 3 (eventos estruturados e contadores diários no Redis). Desenvolvimento aprovado em 30/11/2026 (PR próprio, ainda não integrado)                                                                                                                                                                                     |
+| R3  | **Espera acima de 15 min no frontend**                                      | O limite diário de cadastro por IP (janela de 24 h) pode devolver `Retry-After` de até 86.400 s. A tela libera em 15 min e mostra "Você já pode tentar novamente", mas a API responde `429` de novo | **Antes do `enforce`:** quando a espera for limitada, mostrar "Tente novamente mais tarde" e não "já pode tentar". Correção aprovada em 30/11/2026 (PR próprio, ainda não integrado)                                                                                                                                                                       |
+| R4  | Ataque contínuo ocupando a espera da conta                                  | Documentado e testado (etapa 1): o jogador pode receber `429` enquanto o ataque durar                                                                                                               | Após dados do modo `log`, avaliar permitir origens que já entraram com sucesso. Issue separada, se aprovada                                                                                                                                                                                                                                                |
+| R5  | Redis indisponível                                                          | Fail-open dentro de 800 ms, disjuntor de 10 s; o jogo continua, sem proteção                                                                                                                        | Aceito. Monitorar pelo log e pelo painel                                                                                                                                                                                                                                                                                                                   |
+| R6  | Cota gratuita esgotada                                                      | Comandos recusados (`ERR max requests limit exceeded`) → fail-open; sem cobrança sem meio de pagamento                                                                                              | Critério E3; regra opcional do Vercel WAF contra inundação; **não** cadastrar cartão sem decisão                                                                                                                                                                                                                                                           |
+| R7  | IP compartilhado (sala de aula, NAT)                                        | Limites altos por IP (60 logins / 5 min; 40 cadastros / 10 min)                                                                                                                                     | Durante eventos, manter o modo `log` ou aumentar temporariamente `RATE_LIMIT_REGISTER_IP_MAX` (exige novo deploy)                                                                                                                                                                                                                                          |
 
 ## 7. Rollback
 
