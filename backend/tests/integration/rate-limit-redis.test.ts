@@ -424,4 +424,52 @@ describe.skipIf(!URL || !TOKEN)('Limitador com Upstash Redis real (emulador REST
     expect(afterSecond - afterFirst).toBe(11);
     expect(limiter.metrics.storeFailures).toBe(0);
   });
+
+  it('12. métricas com instâncias concorrentes: soma exata e expiração de 30 dias mantida', async () => {
+    const instances = Array.from({ length: 3 }, () => {
+      const { client, usage } = countingClient();
+      let expires = 0;
+      const counted: RedisScriptClient = {
+        ...client,
+        async expire(key, seconds) {
+          expires += 1;
+          return client.expire(key, seconds);
+        },
+      };
+      const limiter = new RateLimiter(
+        config({ metrics: 'full', mode: 'log', keyPrefix: `${PREFIX}concorrentes:` }),
+        new UpstashRateLimitStore(counted),
+        Date.now,
+        quietLogger(),
+      );
+      return { limiter, usage, expireCalls: () => expires };
+    });
+    // 3 instâncias × 20 fins de requisição simultâneos no mesmo hash diário.
+    await Promise.all(
+      instances.flatMap(({ limiter }) =>
+        Array.from({ length: 20 }, () => limiter.finishRequest('login', limiter.startBudget())),
+      ),
+    );
+    const key = `${PREFIX}concorrentes:metrics:${new Date().toISOString().slice(0, 10)}`;
+    const fields = await raw<string[]>(['HGETALL', key]);
+    const total = fields
+      .filter((_, index) => index % 2 === 1)
+      .reduce((sum, value) => sum + Number(value), 0);
+    expect(total).toBe(60);
+    const ttl = await raw<number>(['TTL', key]);
+    expect(ttl).toBeGreaterThan(29 * 24 * 3600);
+    expect(ttl).toBeLessThanOrEqual(30 * 24 * 3600);
+    for (const instance of instances) {
+      // Cada instância define a expiração ao menos uma vez (as primeiras escritas simultâneas
+      // podem repetir o EXPIRE, que é idempotente) e nenhuma falha ocorre.
+      expect(instance.expireCalls()).toBeGreaterThanOrEqual(1);
+      expect(instance.limiter.metrics.storeFailures).toBe(0);
+    }
+    // Depois das primeiras escritas, novas escritas não repetem o EXPIRE.
+    const before = instances.map((instance) => instance.expireCalls());
+    await Promise.all(
+      instances.map(({ limiter }) => limiter.finishRequest('login', limiter.startBudget())),
+    );
+    expect(instances.map((instance) => instance.expireCalls())).toEqual(before);
+  });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   RATE_LIMIT_METRICS_RETENTION_DAYS,
   loadRateLimitConfig,
+  reportRateLimitConfig,
   type RateLimitConfig,
 } from '../../src/security/rate-limit/config';
 import { RateLimiter, latencyBand, metricsDay } from '../../src/security/rate-limit/limiter';
@@ -197,7 +198,7 @@ describe('R2 — latência do limitador (RATE_LIMIT_METRICS=full)', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('RATE_LIMIT_METRICS: padrão events; aceita off e full; recusa outros valores', () => {
+  it('RATE_LIMIT_METRICS: padrão events; aceita off e full; fora de ambiente publicado recusa outros valores', () => {
     const base = { RATE_LIMIT_MODE: 'log', RATE_LIMIT_KEY_SECRET: SECRET };
     expect(loadRateLimitConfig(base, false).metrics).toBe('events');
     expect(loadRateLimitConfig({ ...base, RATE_LIMIT_METRICS: 'FULL' }, false).metrics).toBe(
@@ -207,5 +208,162 @@ describe('R2 — latência do limitador (RATE_LIMIT_METRICS=full)', () => {
     expect(() => loadRateLimitConfig({ ...base, RATE_LIMIT_METRICS: 'sim' }, false)).toThrow(
       /RATE_LIMIT_METRICS/,
     );
+  });
+});
+
+describe('Integração R1 + R2', () => {
+  const READY = {
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    RATE_LIMIT_STORE: 'upstash',
+    RATE_LIMIT_KEY_SECRET: 'segredo-ficticio-SENSIVEL-com-mais-de-32-caracteres',
+    UPSTASH_REDIS_REST_URL: 'https://banco-ficticio-SENSIVEL.upstash.io',
+    UPSTASH_REDIS_REST_TOKEN: 'token-ficticio-SENSIVEL',
+  };
+
+  it('RATE_LIMIT_METRICS inválida em ambiente publicado: não derruba a API, vale events e é sinalizada', () => {
+    const active = loadRateLimitConfig(
+      { ...READY, RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_METRICS: 'completo-SENSIVEL' },
+      true,
+    );
+    expect(active.mode).toBe('enforce');
+    expect(active.metrics).toBe('events');
+    expect(active.diagnostics.status).toBe('active_with_defaults');
+    expect(active.diagnostics.problems).toEqual([
+      expect.objectContaining({ variable: 'RATE_LIMIT_METRICS', reason: 'invalid_value' }),
+    ]);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    reportRateLimitConfig(active, logger);
+    const line = logger.error.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(line).toContain('"variable":"RATE_LIMIT_METRICS"');
+    expect(line).toContain('"metrics":"events"');
+    expect(line).toContain('"effectiveMode":"enforce"');
+    expect(line).not.toMatch(/SENSIVEL|upstash\.io/);
+
+    // Com o limitador desligado, o mesmo erro não muda nada além do aviso.
+    const off = loadRateLimitConfig({ ...READY, RATE_LIMIT_METRICS: 'x' }, true);
+    expect(off.mode).toBe('off');
+    expect(off.diagnostics.status).toBe('off');
+  });
+
+  it('modo efetivo manda: com o limitador desligado (off ou configuração inválida), métricas não escrevem nada', async () => {
+    for (const source of [
+      { ...READY, RATE_LIMIT_MODE: 'off', RATE_LIMIT_METRICS: 'full' },
+      { ...READY, RATE_LIMIT_MODE: 'enforcee', RATE_LIMIT_METRICS: 'full' },
+      {
+        ...READY,
+        RATE_LIMIT_MODE: 'enforce',
+        RATE_LIMIT_KEY_SECRET: 'curto',
+        RATE_LIMIT_METRICS: 'full',
+      },
+    ]) {
+      const config = loadRateLimitConfig(source, true);
+      expect(config.mode).toBe('off');
+      const store = new MemoryRateLimitStore();
+      const spy = vi.spyOn(store, 'incrementMetric');
+      const limiter = new RateLimiter(config, store);
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect((await limiter.checkRegisterRequest(IP)).allowed).toBe(true);
+      }
+      await limiter.finishRequest('register', limiter.startBudget());
+      expect(spy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('falha ao gravar métricas nunca bloqueia indevidamente (fail-open)', async () => {
+    const store = new MemoryRateLimitStore(() => START);
+    store.incrementMetric = () => Promise.reject(new Error('métricas indisponíveis'));
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const config: RateLimitConfig = {
+      ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'log', RATE_LIMIT_KEY_SECRET: SECRET }, false),
+      metrics: 'full',
+      register: {
+        ip: { max: 1, windowSeconds: 600 },
+        ipDaily: { max: 100, windowSeconds: 86400 },
+        email: { max: 5, windowSeconds: 3600 },
+      },
+    };
+    // Modo log: acima do limite, a gravação do evento falha e a requisição segue.
+    const logLimiter = new RateLimiter(config, store, () => START, logger);
+    await logLimiter.checkRegisterRequest(IP);
+    expect((await logLimiter.checkRegisterRequest(IP)).allowed).toBe(true);
+
+    // Modo enforce: a falha de métricas no fim de uma requisição permitida não gera 429 depois.
+    const failingMetrics = new MemoryRateLimitStore(() => START);
+    failingMetrics.incrementMetric = () => Promise.reject(new Error('métricas indisponíveis'));
+    const enforcing = new RateLimiter(
+      { ...config, mode: 'enforce' },
+      failingMetrics,
+      () => START,
+      logger,
+    );
+    const budget = enforcing.startBudget();
+    expect((await enforcing.checkRegisterRequest('198.51.100.1', budget)).allowed).toBe(true);
+    await enforcing.finishRequest('register', budget); // falha aqui
+    // Requisições seguintes de outros IPs continuam aceitas (disjuntor aberto = fail-open).
+    for (const other of ['198.51.100.2', '198.51.100.3', '198.51.100.4']) {
+      expect((await enforcing.checkRegisterRequest(other)).allowed).toBe(true);
+    }
+    expect(enforcing.metrics.blocked).toBe(0);
+    expect(enforcing.metrics.storeFailures).toBe(1);
+  });
+
+  it('gravação de métricas lenta respeita o orçamento total da requisição (tempo real)', async () => {
+    const store = new MemoryRateLimitStore();
+    store.incrementMetric = () => new Promise(() => undefined); // nunca responde
+    const config: RateLimitConfig = {
+      ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET }, false),
+      metrics: 'full',
+      timeoutMs: 60,
+      register: {
+        ip: { max: 1, windowSeconds: 600 },
+        ipDaily: { max: 100, windowSeconds: 86400 },
+        email: { max: 5, windowSeconds: 3600 },
+      },
+    };
+    const limiter = new RateLimiter(config, store, Date.now, { warn: vi.fn(), error: vi.fn() });
+    await limiter.checkRegisterRequest(IP);
+    const started = performance.now();
+    const budget = limiter.startBudget();
+    const decision = await limiter.checkRegisterRequest(IP, budget); // bloqueio + evento que trava
+    await limiter.checkRegisterEmail(EMAIL, budget);
+    await limiter.finishRequest('register', budget);
+    const elapsed = performance.now() - started;
+    expect(decision.allowed).toBe(false); // o bloqueio real não depende da métrica
+    expect(elapsed).toBeLessThan(60 + 150);
+    expect(budget.failed).toBe(true);
+  });
+
+  it('expiração de 30 dias: se a expiração falhar, a próxima escrita tenta de novo', async () => {
+    const store = new MemoryRateLimitStore(() => START);
+    const calls: Array<number | undefined> = [];
+    let failNextTtl = true;
+    const original = store.incrementMetric.bind(store);
+    store.incrementMetric = async (key, field, ttl) => {
+      calls.push(ttl);
+      if (ttl !== undefined && failNextTtl) {
+        failNextTtl = false;
+        await original(key, field); // HINCRBY gravou, EXPIRE falhou
+        throw new Error('expire falhou');
+      }
+      return original(key, field, ttl);
+    };
+    let real = 0;
+    const limiter = new RateLimiter(
+      {
+        ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'log', RATE_LIMIT_KEY_SECRET: SECRET }, false),
+        metrics: 'full',
+      },
+      store,
+      () => START,
+      { warn: vi.fn(), error: vi.fn() },
+      () => real,
+    );
+    await limiter.finishRequest('login', limiter.startBudget());
+    real += limiter.config.circuitOpenSeconds * 1000 + 1; // disjuntor fecha
+    await limiter.finishRequest('login', limiter.startBudget());
+    await limiter.finishRequest('login', limiter.startBudget());
+    expect(calls).toEqual([RETENTION_SECONDS, RETENTION_SECONDS, undefined]);
+    expect(store.readMetrics(DAY_KEY)?.expiresAt).toBe(START + RETENTION_SECONDS * 1000);
   });
 });
