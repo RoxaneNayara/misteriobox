@@ -13,6 +13,22 @@ type EnvSource = Record<string, string | undefined>;
 
 export type RateLimitMode = 'off' | 'log' | 'enforce';
 export type RateLimitStoreKind = 'memory' | 'upstash';
+/**
+ * Métricas agregadas no armazenamento (risco R2):
+ * - `off`: nenhuma escrita extra (só logs);
+ * - `events` (padrão): +1 comando por decisão de bloqueio real ou simulado;
+ * - `full`: `events` + 1 comando por login ou cadastro concluído (faixa de latência do limitador).
+ */
+export type RateLimitMetricsLevel = 'off' | 'events' | 'full';
+
+/** Retenção das métricas diárias no armazenamento. */
+export const RATE_LIMIT_METRICS_RETENTION_DAYS = 30;
+
+/**
+ * Prazo padrão de uma gravação de métricas: a telemetria nunca atrasa a resposta tanto quanto as
+ * operações essenciais (provisório; ver E2 no guia).
+ */
+export const DEFAULT_TELEMETRY_TIMEOUT_MS = 150;
 
 export interface RateLimitRule {
   max: number;
@@ -36,6 +52,13 @@ export interface RateLimitConfig {
   timeoutMs: number;
   /** Após uma falha do armazenamento, a instância pula o limitador por N segundos (disjuntor). */
   circuitOpenSeconds: number;
+  /** Métricas agregadas por dia no armazenamento (sem dados pessoais). */
+  metrics: RateLimitMetricsLevel;
+  /**
+   * Prazo máximo de uma gravação de métricas, dentro do orçamento da requisição (provisório). Fixo
+   * no código; só os testes o alteram.
+   */
+  telemetryTimeoutMs: number;
   /** Na Vercel, o IP do cliente vem de `x-vercel-forwarded-for` (cabeçalho controlado pela Vercel). */
   trustVercelHeader: boolean;
   login: {
@@ -198,7 +221,8 @@ function checkActivation(
  */
 export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): RateLimitConfig {
   const blocking: RateLimitProblem[] = [];
-  const numeric: RateLimitProblem[] = [];
+  /** Problemas em ajustes (limites, tempos, nível de métricas): vale o padrão aprovado. */
+  const adjustable: RateLimitProblem[] = [];
 
   const rawMode = (source.RATE_LIMIT_MODE?.trim() || 'off').toLowerCase();
   const modeValid = ['off', 'log', 'enforce'].includes(rawMode);
@@ -244,29 +268,46 @@ export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): Ra
   // Armazenamento desconhecido é erro mesmo com o limitador desligado (como antes).
   else if (requestedMode === 'off') blocking.push(...storeProblem);
 
-  const timeoutMs = readPositiveInteger(source, 'RATE_LIMIT_TIMEOUT_MS', 800, numeric);
+  const timeoutMs = readPositiveInteger(source, 'RATE_LIMIT_TIMEOUT_MS', 800, adjustable);
   const circuitOpenSeconds = readPositiveInteger(
     source,
     'RATE_LIMIT_CIRCUIT_OPEN_SECONDS',
     10,
-    numeric,
+    adjustable,
   );
   const login = {
-    ip: rule(source, 'RATE_LIMIT_LOGIN_IP', 60, 300, numeric),
-    ipFailures: rule(source, 'RATE_LIMIT_LOGIN_IP_FAILURES', 30, 900, numeric),
-    accountFailures: rule(source, 'RATE_LIMIT_LOGIN_ACCOUNT_FAILURES', 10, 900, numeric),
+    ip: rule(source, 'RATE_LIMIT_LOGIN_IP', 60, 300, adjustable),
+    ipFailures: rule(source, 'RATE_LIMIT_LOGIN_IP_FAILURES', 30, 900, adjustable),
+    accountFailures: rule(source, 'RATE_LIMIT_LOGIN_ACCOUNT_FAILURES', 10, 900, adjustable),
     accountCooldownSeconds: readPositiveInteger(
       source,
       'RATE_LIMIT_LOGIN_ACCOUNT_COOLDOWN_SECONDS',
       30,
-      numeric,
+      adjustable,
     ),
   };
   const register = {
-    ip: rule(source, 'RATE_LIMIT_REGISTER_IP', 40, 600, numeric),
-    ipDaily: rule(source, 'RATE_LIMIT_REGISTER_IP_DAILY', 100, 86400, numeric),
-    email: rule(source, 'RATE_LIMIT_REGISTER_EMAIL', 5, 3600, numeric),
+    ip: rule(source, 'RATE_LIMIT_REGISTER_IP', 40, 600, adjustable),
+    ipDaily: rule(source, 'RATE_LIMIT_REGISTER_IP_DAILY', 100, 86400, adjustable),
+    email: rule(source, 'RATE_LIMIT_REGISTER_EMAIL', 5, 3600, adjustable),
   };
+
+  // Nível de métricas: ajuste como os limites numéricos. Valor inválido não compromete a proteção;
+  // em ambiente publicado vale o padrão (`events`) e o problema é sinalizado (R1 + R2).
+  const rawMetrics = (source.RATE_LIMIT_METRICS?.trim() || 'events').toLowerCase();
+  const metricsValid = ['off', 'events', 'full'].includes(rawMetrics);
+  if (!metricsValid) {
+    adjustable.push(
+      problem(
+        'RATE_LIMIT_METRICS',
+        'invalid_value',
+        'RATE_LIMIT_METRICS inválida: use off, events ou full.',
+      ),
+    );
+  }
+  const metrics: RateLimitMetricsLevel = metricsValid
+    ? (rawMetrics as RateLimitMetricsLevel)
+    : 'events';
 
   let mode: RateLimitMode = 'off';
   let status: RateLimitConfigStatus = 'off';
@@ -274,7 +315,7 @@ export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): Ra
     status = 'disabled_invalid_config';
   } else if (wantsActive) {
     mode = requestedMode;
-    status = numeric.length > 0 ? 'active_with_defaults' : 'active';
+    status = adjustable.length > 0 ? 'active_with_defaults' : 'active';
   }
 
   const environment = source.VERCEL_ENV?.trim() || (deployed ? 'production' : 'local');
@@ -287,6 +328,8 @@ export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): Ra
         : undefined,
     keySecret,
     keyPrefix: `mb:${environment}:rl:`,
+    metrics,
+    telemetryTimeoutMs: DEFAULT_TELEMETRY_TIMEOUT_MS,
     timeoutMs,
     circuitOpenSeconds,
     trustVercelHeader: source.VERCEL === '1',
@@ -295,7 +338,7 @@ export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): Ra
     diagnostics: {
       status,
       requestedMode,
-      problems: [...blocking, ...numeric],
+      problems: [...blocking, ...adjustable],
       activationProblems: requestedMode === 'off' && prepared ? activation : [],
       prepared,
     },
@@ -324,6 +367,7 @@ export function rateLimitConfigSummary(config: RateLimitConfig) {
     requestedMode,
     effectiveMode: config.mode,
     store: config.store,
+    metrics: config.metrics,
     problems: problems.map(({ variable, reason }) => ({ variable, reason })),
     ...(activationProblems.length > 0
       ? {

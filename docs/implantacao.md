@@ -361,7 +361,7 @@ observabilidade, os riscos reavaliados e o rollback estão em
   (`RATE_LIMIT_CIRCUIT_OPEN_SECONDS`), para que requisições seguintes não esperem de novo enquanto o
   armazenamento estiver fora do ar. O log registra só o tipo e o código do erro, uma vez por
   requisição. Métricas no processo: verificações, recusas, bloqueios simulados (modo `log`), falhas
-  do armazenamento e operações puladas.
+  do armazenamento, operações puladas e aberturas do disjuntor.
 - **Configuração inválida (risco R1):** fora de ambiente publicado, a API não inicia (correção
   imediata em desenvolvimento, testes e CI). Em ambiente publicado, a API **continua disponível** e a
   falha é sinalizada no log apenas com nomes de variáveis e motivos, nunca com valores:
@@ -369,7 +369,7 @@ observabilidade, os riscos reavaliados e o rollback estão em
   | Erro                                                                                                                                           | Comportamento                                                                                                                                                                                |
   | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | Modo ou armazenamento desconhecido; segredo ausente ou curto; memória em ambiente publicado; URL ou token do Upstash ausentes; URL sem `https` | Limitador **desligado** (nenhuma conexão). Log `[ratelimit] CONFIGURAÇÃO INVÁLIDA: proteção … DESATIVADA` na partida e, no máximo uma vez por minuto por instância, a cada login ou cadastro |
-  | Limite numérico inválido (`RATE_LIMIT_*_MAX`, `_WINDOW_SECONDS`, `TIMEOUT_MS` etc.)                                                            | Só aquele campo usa o padrão aprovado; a proteção continua no modo pedido. Log `configuração parcialmente inválida`                                                                          |
+  | Limite numérico inválido (`RATE_LIMIT_*_MAX`, `_WINDOW_SECONDS`, `TIMEOUT_MS` etc.) ou `RATE_LIMIT_METRICS` inválida (vale `events`)           | Só aquele campo usa o padrão aprovado; a proteção continua no modo pedido. Log `configuração parcialmente inválida`                                                                          |
   | Modo `off` com variáveis do limitador cadastradas (fase de preparação)                                                                         | Nada muda; o log informa `configuração pronta para ativação` ou o que ainda impediria a ativação                                                                                             |
   | Modo `log`/`enforce` válido                                                                                                                    | Uma linha `[ratelimit] limitador ativo` com o modo e o armazenamento                                                                                                                         |
 
@@ -379,6 +379,66 @@ observabilidade, os riscos reavaliados e o rollback estão em
 - **Isolamento:** testes e CI usam o padrão `off` (ou um limitador próprio, com limites baixos, só nos
   testes do limitador). Em ambiente publicado, o armazenamento em memória é recusado com o
   limitador ativo, porque não protege várias instâncias serverless.
+
+### Observabilidade: eventos estruturados e métricas agregadas (risco R2)
+
+Na Vercel Hobby, os logs ficam guardados por **1 hora** e não há Log Drains. As métricas no
+processo valem só para a instância. Por isso, o limitador também grava eventos e contadores diários,
+sempre **sem dados pessoais** (sem e-mail, IP, chave, HMAC, URL ou token).
+
+**Eventos no log** (uma linha por evento: prefixo legível + JSON com `event`):
+
+| `event`             | Quando                                                                             | Campos                                                       |
+| ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `simulated_block`   | Modo `log`: a tentativa seria recusada                                             | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `block`             | Modo `enforce`: tentativa recusada com `429`                                       | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `store_failure`     | Falha ou atraso do Redis (uma vez por requisição; fail-open)                       | `mode`, `name`, `code`, `circuitOpenSeconds`                 |
+| `circuit_open`      | Disjuntor passa de fechado para aberto (uma vez por abertura)                      | `mode`, `circuitOpenSeconds`, `storeFailures` (da instância) |
+| `telemetry_failure` | Falha ou atraso ao gravar uma métrica (no máximo 1 linha por minuto por instância) | `mode`, `name`, `code`, `telemetryFailures` (da instância)   |
+
+**Contadores diários no Redis** (`RATE_LIMIT_METRICS`): hash `mb:<ambiente>:rl:metrics:AAAA-MM-DD`
+(data UTC), com **retenção de 30 dias**. Na primeira escrita do dia de cada instância, o incremento e
+a expiração vão num **único script atômico** (`HINCRBY` + `EXPIRE`): não existe hash incrementado
+sem expiração por falha entre os dois. Se a resposta se perder, a próxima escrita pede a expiração
+de novo.
+
+| Nível              | Campos                                                                                               | Comandos extras (modelo de contagem)                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `off`              | —                                                                                                    | 0 (só os logs)                                                                                                                             |
+| `events` (padrão)  | `block:<contador>`, `simulated_block:<contador>`                                                     | **+1 HINCRBY por decisão de bloqueio** (no máximo 2 por login em modo `log`); **0 no uso normal**                                          |
+| `full`             | os de `events` + `requests:<login\|register>:<faixa>` (`le50`, `le200`, `lt800`, `budget_exhausted`) | os de `events` + **1 HINCRBY por login ou cadastro concluído**: cadastro 9 → 10 (+11%), login com falha 13 → 14 (+8%), login 9 → 10 (+11%) |
+| todos (exceto off) | —                                                                                                    | Na 1ª escrita do dia por instância, o script `EVAL` + `HINCRBY` + `EXPIRE` (3) substitui o `HINCRBY` (1): +2 por instância e por dia       |
+
+Dimensionamento (cota gratuita de 500 mil comandos/mês):
+
+- **`events`:** custa só sob bloqueio. Num ataque, cada requisição recusada já gasta de 5 a 13
+  comandos nos contadores, e o evento soma +1.
+- **`full`:** soma cerca de **+30 mil comandos/mês para cada 1.000 logins ou cadastros por dia**.
+- As faixas medem o tempo gasto pelo limitador na requisição (`limiterMs`). Os limites de 50 e
+  200 ms são **provisórios** e devem ser calibrados com os dados do modo `log` (critério E2).
+
+Os valores vêm do modelo de contagem. O custo de `full` foi conferido contra Redis real no CI. A
+cobrança efetiva deve ser conferida no painel do Upstash (critério E3).
+
+**Falhas do próprio Redis não podem ser registradas nele.** `store_failure` e `circuit_open`
+ficam apenas nos logs e nas métricas da instância.
+
+**Telemetria separada da proteção.** Uma falha **só** da gravação de métricas (`HINCRBY` ou o
+script com `EXPIRE`):
+
+- **não** abre o disjuntor e **não** marca a requisição como falha: a decisão (permitir, bloquear ou
+  simular) não muda, e a próxima tentativa passa normalmente pelo limitador;
+- respeita o orçamento de 800 ms e tem prazo próprio de **150 ms** (provisório), para não atrasar a
+  resposta tanto quanto as operações essenciais;
+- é registrada como `telemetry_failure`, só com tipo e código do erro, no máximo uma vez por minuto
+  por instância, com a contagem acumulada.
+
+A gravação de métricas é **pulada** quando o armazenamento essencial já falhou na requisição ou
+quando o disjuntor está aberto. As falhas das operações essenciais (contadores) mantêm o
+comportamento anterior: fail-open dentro do orçamento e disjuntor de 10 s.
+
+**Leitura:** `HGETALL mb:production:rl:metrics:AAAA-MM-DD` pelo console do Upstash, ou pela API
+REST com o token **somente leitura** do banco. Nunca cole o token em Issues, PRs ou logs.
 
 ### Armazenamento compartilhado: Upstash Redis
 

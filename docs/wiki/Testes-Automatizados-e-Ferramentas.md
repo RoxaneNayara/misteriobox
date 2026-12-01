@@ -33,6 +33,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `rate-limit.test.ts`                 | Limitador: limites, espera da conta, modos, orçamento de tempo, disjuntor         |
 | `rate-limit-upstash.test.ts`         | Configuração do Upstash e adaptador com cliente simulado                          |
 | `rate-limit-config-safety.test.ts`   | Configuração inválida do limitador: API disponível e aviso sem valores            |
+| `rate-limit-observability.test.ts`   | Eventos estruturados e métricas diárias do limitador, sem dados pessoais          |
 
 ### Integração (`backend/tests/integration/`)
 
