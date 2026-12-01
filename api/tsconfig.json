@@ -2,7 +2,12 @@
   "extends": "../backend/tsconfig.json",
   "compilerOptions": {
     "rootDir": "..",
-    "noEmit": true
+    "noEmit": true,
+    "target": "ES2021",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmitOnError": true
   },
   "include": ["./**/*.ts", "../backend/src/**/*.ts"]
 }

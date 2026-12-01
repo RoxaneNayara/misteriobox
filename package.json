@@ -25,6 +25,7 @@
     "test:e2e": "playwright test",
     "typecheck:e2e": "tsc -p e2e/tsconfig.json",
     "typecheck:api": "tsc -p api/tsconfig.json",
+    "typecheck:vercel": "node scripts/typecheck-vercel.mjs",
     "smoke": "node scripts/smoke-test.mjs"
   },
   "devDependencies": {

@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { env } from '../../config/env';
 import { HttpErrors } from '../../errors/app-error';
 import { clientIp } from './client-ip';
-import { RateLimiter, type RateLimitDecision, type RequestBudget } from './limiter';
+import { RateLimiter, isRateLimited, type RateLimitDecision, type RequestBudget } from './limiter';
 import {
   DISABLED_INVALID_CONFIG_MESSAGE,
   rateLimitConfigSummary,
@@ -82,8 +82,8 @@ function budgetOf(response: Response, limiter: RateLimiter): RequestBudget {
 }
 
 /** Recusa com 429, mensagem genérica e `Retry-After`, sem indicar qual limite foi atingido. */
-function enforce(response: Response, decision: RateLimitDecision): void {
-  if (decision.allowed) return;
+export function enforceDecision(response: Response, decision: RateLimitDecision): void {
+  if (!isRateLimited(decision)) return;
   response.setHeader('Retry-After', String(decision.retryAfterSeconds));
   throw HttpErrors.tooManyRequests();
 }
@@ -95,7 +95,7 @@ export async function loginRequestGuard(request: Request, response: Response, ne
     remindIfDisabledByConfig(limiter);
     return next();
   }
-  enforce(
+  enforceDecision(
     response,
     await limiter.checkLoginRequest(ipOf(request, response, limiter), budgetOf(response, limiter)),
   );
@@ -109,7 +109,7 @@ export async function loginAccountGuard(request: Request, response: Response, ne
     remindIfDisabledByConfig(limiter);
     return next();
   }
-  enforce(
+  enforceDecision(
     response,
     await limiter.checkLoginAccount(String(request.body.email), budgetOf(response, limiter)),
   );
@@ -142,7 +142,7 @@ export async function registerRequestGuard(
     remindIfDisabledByConfig(limiter);
     return next();
   }
-  enforce(
+  enforceDecision(
     response,
     await limiter.checkRegisterRequest(
       ipOf(request, response, limiter),
@@ -159,7 +159,7 @@ export async function registerEmailGuard(request: Request, response: Response, n
     remindIfDisabledByConfig(limiter);
     return next();
   }
-  enforce(
+  enforceDecision(
     response,
     await limiter.checkRegisterEmail(String(request.body.email), budgetOf(response, limiter)),
   );

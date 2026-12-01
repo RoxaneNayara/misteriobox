@@ -186,6 +186,25 @@ apenas atualiza o que a primeira inseriu.
 - `/assets/` fica fora do fallback do SPA: um arquivo inexistente (ex.: de uma versão anterior)
   responde **404** em vez de devolver a página HTML com status 200.
 
+### 3.1.1 Compilação TypeScript da função (`api/tsconfig.json`)
+
+O builder `@vercel/node` compila `api/index.ts` com o `tsconfig.json` mais próximo
+(`api/tsconfig.json`), mas aplica ajustes **antes** de resolver o `extends`:
+
+- se o próprio arquivo não declara `module`, ele força `module`/`moduleResolution` = `NodeNext` e
+  **`strict: false`**, o que sobrescreve o `strict: true` herdado do backend;
+- erros de tipo só **interrompem o deploy** com `noEmitOnError: true`; sem isso, aparecem no log e o
+  deploy é concluído.
+
+Foi o que aconteceu no redeploy de 01/12/2026: `index.ts(87,53) TS2339 'retryAfterSeconds'`,
+erro registrado e deploy concluído (Issue #41). Por isso, `api/tsconfig.json` declara diretamente
+`target` (`ES2021`), `module`/`moduleResolution` (`NodeNext`), `strict: true` e
+`noEmitOnError: true`. `target` e `module` são os valores que a Vercel já usava, então o código
+gerado não muda; só a verificação de tipos ficou estrita e bloqueante.
+
+`npm run typecheck:vercel` reproduz essa leitura do builder e roda no CI. Ele falha se houver erro de
+tipo na compilação efetiva da Vercel ou se uma dessas opções sair do `api/tsconfig.json`.
+
 ### 3.2 Isolamento de dados entre Preview e Production
 
 Os jogadores, o progresso e o histórico de produção nunca podem ser lidos ou alterados por uma

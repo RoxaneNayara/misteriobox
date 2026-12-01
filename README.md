@@ -467,9 +467,10 @@ permissão somente de leitura do repositório:
 8. `npm run test -w frontend` — testes unitários do frontend (Vitest);
 9. `npm run typecheck:e2e` — verificação de tipos dos testes de ponta a ponta;
 10. `npm run typecheck:api` — verificação de tipos da função da Vercel (`api/`);
-11. `npm run test:e2e` — testes de ponta a ponta com Playwright (Chromium);
-12. suítes de QA — API (Mocha, Chai e Supertest) e interface (Playwright);
-13. em caso de falha, o relatório e os rastros do Playwright ficam disponíveis como artefato da
+11. `npm run typecheck:vercel` — a mesma verificação com as regras do builder `@vercel/node`;
+12. `npm run test:e2e` — testes de ponta a ponta com Playwright (Chromium);
+13. suítes de QA — API (Mocha, Chai e Supertest) e interface (Playwright);
+14. em caso de falha, o relatório e os rastros do Playwright ficam disponíveis como artefato da
     execução.
 
 O pipeline não depende de nenhuma aplicação hospedada: os testes sobem a API, o MongoDB em
@@ -583,19 +584,20 @@ O frontend chama `/api`, e o Vite encaminha essas chamadas para `http://localhos
 
 ### Comandos principais
 
-| Script                                            | Ação                                                      |
-| ------------------------------------------------- | --------------------------------------------------------- |
-| `npm install` (ou `npm run setup`)                | Instala as dependências de backend e frontend             |
-| `npm run dev`                                     | Backend + frontend em modo desenvolvimento                |
-| `npm run dev:backend` / `npm run dev:frontend`    | Cada parte separadamente                                  |
-| `npm run lint` / `npm run lint:fix`               | ESLint em backend e frontend                              |
-| `npm run format` / `npm run format:check`         | Prettier (corrigir / apenas verificar)                    |
-| `npm run build`                                   | Build de produção dos dois projetos                       |
-| `npm test`                                        | Testes automatizados do backend e do frontend             |
-| `npm run test:e2e`                                | Testes de ponta a ponta (Playwright), após o build        |
-| `npm run typecheck:e2e` / `npm run typecheck:api` | Verificação de tipos dos testes E2E e da função da Vercel |
-| `npm run smoke -- <URL>`                          | Smoke test de uma URL publicada (somente leitura)         |
-| `npm start`                                       | Executa o build (API + `vite preview`)                    |
+| Script                                            | Ação                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `npm install` (ou `npm run setup`)                | Instala as dependências de backend e frontend                                   |
+| `npm run dev`                                     | Backend + frontend em modo desenvolvimento                                      |
+| `npm run dev:backend` / `npm run dev:frontend`    | Cada parte separadamente                                                        |
+| `npm run lint` / `npm run lint:fix`               | ESLint em backend e frontend                                                    |
+| `npm run format` / `npm run format:check`         | Prettier (corrigir / apenas verificar)                                          |
+| `npm run build`                                   | Build de produção dos dois projetos                                             |
+| `npm test`                                        | Testes automatizados do backend e do frontend                                   |
+| `npm run test:e2e`                                | Testes de ponta a ponta (Playwright), após o build                              |
+| `npm run typecheck:e2e` / `npm run typecheck:api` | Verificação de tipos dos testes E2E e da função da Vercel                       |
+| `npm run typecheck:vercel`                        | Verificação de tipos com as mesmas regras do builder da Vercel (`@vercel/node`) |
+| `npm run smoke -- <URL>`                          | Smoke test de uma URL publicada (somente leitura)                               |
+| `npm start`                                       | Executa o build (API + `vite preview`)                                          |
 
 O build gera `backend/dist` (JavaScript compilado) e `frontend/dist` (site estático).
 
