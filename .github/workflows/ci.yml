@@ -97,6 +97,12 @@ jobs:
       - name: Verificação de tipos da função da Vercel (api/)
         run: npm run typecheck:api
 
+      # Mesma leitura do tsconfig feita pelo builder @vercel/node (Issue #41): falha se a compilação
+      # efetiva da Vercel tiver erro de tipo ou se api/tsconfig.json permitir que ela rode sem
+      # strict ou sem interromper o deploy em erro de tipo.
+      - name: Verificação de tipos como na Vercel (@vercel/node)
+        run: npm run typecheck:vercel
+
       - name: Instalar navegador do Playwright (Chromium)
         run: npx playwright install --with-deps chromium
 

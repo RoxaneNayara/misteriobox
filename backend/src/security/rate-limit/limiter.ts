@@ -11,6 +11,17 @@ import type { Clock, CounterState, RateLimitStore } from './store';
 export type RateLimitDecision =
   { allowed: true } | { allowed: false; retryAfterSeconds: number; bucket: string };
 
+export type RateLimitBlock = Extract<RateLimitDecision, { allowed: false }>;
+
+/**
+ * Decisão de recusa. Guarda de tipo explícita: funciona com ou sem `strictNullChecks` (o builder
+ * da Vercel já compilou a função com `strict: false`, em que `if (decision.allowed)` não restringe
+ * a união; ver `scripts/typecheck-vercel.mjs`).
+ */
+export function isRateLimited(decision: RateLimitDecision): decision is RateLimitBlock {
+  return decision.allowed === false;
+}
+
 /**
  * Orçamento de tempo de uma requisição: todas as operações do limitador nessa requisição
  * compartilham o mesmo prazo. Depois de uma falha, as operações seguintes da requisição são puladas.

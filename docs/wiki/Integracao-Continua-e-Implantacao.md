@@ -19,6 +19,7 @@ e um emulador da API REST do Upstash, fixado por digest), sem acesso a nenhum ba
 | Build do backend e do frontend             | `npm run build -w backend`, `npm run build -w frontend` |
 | Testes do backend e do frontend            | `npm run test -w backend`, `npm run test -w frontend`   |
 | Tipos dos testes E2E e da função da Vercel | `npm run typecheck:e2e`, `npm run typecheck:api`        |
+| Tipos como o builder da Vercel compila     | `npm run typecheck:vercel`                              |
 | Ponta a ponta                              | `npm run test:e2e`                                      |
 | Suítes de QA (API e interface)             | Mocha e Playwright com `playwright.qa.config.js`        |
 | Relatório do Playwright                    | Enviado como artefato quando alguma etapa falha         |
