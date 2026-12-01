@@ -311,8 +311,8 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 ## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
 
 **Estado:** núcleo (etapa 1), adaptador Upstash Redis (etapa 2), aviso de `429` no frontend
-(etapa 3), espera acima de 15 min (R3, #47) e configuração inválida sem derrubar a API (R1, #48)
-implementados; eventos estruturados e métricas (R2) em revisão no #49; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
+(etapa 3), espera acima de 15 min (R3, #47), configuração inválida sem derrubar a API (R1, #48)
+e eventos estruturados com métricas diárias (R2, #49) implementados; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
 padrão `off`). Nenhum banco Upstash foi criado e nenhuma variável foi cadastrada na Vercel. A
 ativação controlada (fases `off` → `log` → `enforce`), os critérios objetivos para o bloqueio, a
 observabilidade, os riscos reavaliados e o rollback estão em

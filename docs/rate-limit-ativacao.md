@@ -11,20 +11,16 @@ Referência técnica (limites, desenho, consumo estimado): [`implantacao.md` §7
 
 ### Implementado (integrado à `main`)
 
-| Parte                                                                                                                                        | Onde                                          | Etapa / PR |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------- |
-| Núcleo: limites por IP e por conta, espera de 30 s por conta, chaves com HMAC, modos `off`/`log`/`enforce`, `429` genérico com `Retry-After` | `backend/src/security/rate-limit/`            | 1 — #43    |
-| Orçamento total de 800 ms por requisição, operações em paralelo, disjuntor de 10 s, fail-open                                                | `limiter.ts`                                  | 1 — #43    |
-| Adaptador Upstash Redis (scripts Lua atômicos), validação de credenciais, `https` obrigatório em ambiente publicado                          | `upstash-store.ts`, `config.ts`               | 2 — #44    |
-| Testes com Redis real no CI (emulador REST fixado por digest)                                                                                | `rate-limit-redis.test.ts`, `ci.yml`          | 2 — #44    |
-| Aviso acessível de `429` no login e no cadastro                                                                                              | `RateLimitNotice.tsx`, `useRetryCountdown.ts` | 3 — #45    |
-| Espera acima de 15 min sem anunciar liberação antecipada (R3)                                                                                | `retry-after.ts`, `RateLimitNotice.tsx`       | 4A — #47   |
-| Configuração inválida não derruba a API publicada; proteção desativada sinalizada no log, sem valores (R1)                                   | `config.ts`, `index.ts`                       | 4A — #48   |
-
-### Em revisão (não integrado)
-
-- **R2 — eventos estruturados e métricas diárias agregadas:** PR #49, aguardando aprovação. Enquanto
-  não for integrado, valem as limitações da seção 3.
+| Parte                                                                                                                                             | Onde                                          | Etapa / PR |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------- |
+| Núcleo: limites por IP e por conta, espera de 30 s por conta, chaves com HMAC, modos `off`/`log`/`enforce`, `429` genérico com `Retry-After`      | `backend/src/security/rate-limit/`            | 1 — #43    |
+| Orçamento total de 800 ms por requisição, operações em paralelo, disjuntor de 10 s, fail-open                                                     | `limiter.ts`                                  | 1 — #43    |
+| Adaptador Upstash Redis (scripts Lua atômicos), validação de credenciais, `https` obrigatório em ambiente publicado                               | `upstash-store.ts`, `config.ts`               | 2 — #44    |
+| Testes com Redis real no CI (emulador REST fixado por digest)                                                                                     | `rate-limit-redis.test.ts`, `ci.yml`          | 2 — #44    |
+| Aviso acessível de `429` no login e no cadastro                                                                                                   | `RateLimitNotice.tsx`, `useRetryCountdown.ts` | 3 — #45    |
+| Espera acima de 15 min sem anunciar liberação antecipada (R3)                                                                                     | `retry-after.ts`, `RateLimitNotice.tsx`       | 4A — #47   |
+| Configuração inválida não derruba a API publicada; proteção desativada sinalizada no log, sem valores (R1)                                        | `config.ts`, `index.ts`                       | 4A — #48   |
+| Eventos estruturados e métricas diárias no Redis (30 dias), com a telemetria isolada da proteção e incremento + expiração num script atômico (R2) | `limiter.ts`, `upstash-store.ts`, `config.ts` | 4A — #49   |
 
 ### Desativado
 
@@ -43,55 +39,55 @@ gratuitos da conta para o plano pago por uso**. Não cadastre cartão sem decis�
 
 ## 2. Variáveis (somente Production)
 
-| Variável                   | Valor                                  | Observação                                                       |
-| -------------------------- | -------------------------------------- | ---------------------------------------------------------------- |
-| `RATE_LIMIT_STORE`         | `upstash`                              | Com o limitador ativo, `memory` é recusado em ambiente publicado |
-| `UPSTASH_REDIS_REST_URL`   | URL `https://…` do banco               | Painel do Upstash → banco → REST API                             |
-| `UPSTASH_REDIS_REST_TOKEN` | token **padrão** (leitura e escrita)   | O limitador grava contadores; o token só de leitura não serve    |
-| `RATE_LIMIT_KEY_SECRET`    | `openssl rand -hex 32` (64 caracteres) | Exclusivo do limitador; **não** reutilizar o `JWT_SECRET`        |
-| `RATE_LIMIT_MODE`          | `off` → `log` → `enforce`              | Muda por fase (ver seção 4)                                      |
+| Variável                   | Valor                                                     | Observação                                                                                                |
+| -------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `RATE_LIMIT_STORE`         | `upstash`                                                 | Com o limitador ativo, `memory` é recusado em ambiente publicado                                          |
+| `UPSTASH_REDIS_REST_URL`   | URL `https://…` do banco                                  | Painel do Upstash → banco → REST API                                                                      |
+| `UPSTASH_REDIS_REST_TOKEN` | token **padrão** (leitura e escrita)                      | O limitador grava contadores; o token só de leitura não serve                                             |
+| `RATE_LIMIT_KEY_SECRET`    | `openssl rand -hex 32` (64 caracteres)                    | Exclusivo do limitador; **não** reutilizar o `JWT_SECRET`                                                 |
+| `RATE_LIMIT_MODE`          | `off` → `log` → `enforce`                                 | Muda por fase (ver seção 4)                                                                               |
+| `RATE_LIMIT_METRICS`       | `full` na fase 2 (recomendado); depois `events` ou `full` | Ausente vale `events`. `full` mede requisições e latência (critérios E2 a E4), com +8% a +11% de comandos |
 
 Os limites ficam nos padrões aprovados; só mudam se a observação justificar. **Preview:** não
 cadastrar essas variáveis no Preview (o plano gratuito tem um banco só, e o Preview dividiria a cota).
 Toda mudança de variável na Vercel só vale depois de um **novo deploy**.
 
-## 3. Observabilidade: o que existe na `main` e o que falta
+## 3. Observabilidade (R2, integrada no #49)
 
-| Necessidade                                        | Hoje                                                                                                                                                                                                                                            | Suficiente?                                                                                |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Bloqueios simulados (`log`) e efetivos (`enforce`) | Log `[ratelimit] bloqueio simulado` / `tentativa recusada`, com o contador e o `Retry-After`, sem IP ou e-mail                                                                                                                                  | Parcial: **a Vercel Hobby guarda logs por apenas 1 hora** e não tem Log Drains (só no Pro) |
-| Falhas e tempos esgotados do Redis                 | Log `[ratelimit] armazenamento indisponível…` com tipo e código, uma vez por requisição                                                                                                                                                         | Parcial (mesma limitação de retenção)                                                      |
-| Disjuntor                                          | O mesmo log informa `circuitOpenSeconds`. Não há evento separado de abertura ou fechamento                                                                                                                                                      | Parcial                                                                                    |
-| Verificações e latência do limitador               | Métricas só **na memória de cada instância** (`checks`, `blocked`, `simulatedBlocks`, `storeFailures`, `skippedOperations`), sem exportação. Latência só pelo painel do Upstash (p50/p99 do serviço) e pela duração da função no detalhe do log | **Não**                                                                                    |
-| Consumo da cota                                    | Painel do Upstash: requisições por dia (últimos 5 dias), comandos mais usados, vazão e número de chaves                                                                                                                                         | Sim, para a cota                                                                           |
-| Bloqueio de jogadores legítimos                    | Sem correlação possível (não registramos IP nem e-mail); só os contadores afetados nos logs de 1 hora                                                                                                                                           | **Não**                                                                                    |
+| Necessidade                                        | Como fica                                                                                                                  | Observação                                                                              |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Bloqueios simulados (`log`) e efetivos (`enforce`) | Eventos `simulated_block` / `block` no log e contadores diários `simulated_block:<contador>` / `block:<contador>` no Redis | Os contadores sobrevivem à retenção de **1 hora** dos logs da Vercel Hobby              |
+| Falhas e tempos esgotados do Redis                 | Evento `store_failure` (uma vez por requisição)                                                                            | **Só no log** e nas métricas da instância: falhas do Redis não podem ser gravadas nele  |
+| Disjuntor                                          | Evento `circuit_open` na transição de fechado para aberto                                                                  | Só no log                                                                               |
+| Falhas da gravação de métricas                     | Evento `telemetry_failure`, no máximo 1 por minuto por instância                                                           | **Não afetam a proteção:** não abrem o disjuntor nem mudam decisões                     |
+| Requisições e latência do limitador                | Com `RATE_LIMIT_METRICS=full`: `requests:<login\|register>:<faixa>` (`le50`, `le200`, `lt800`, `budget_exhausted`)         | Base para E2 (latência) e E3 (requisições)                                              |
+| Consumo da cota                                    | Painel do Upstash: requisições por dia, comandos mais usados, vazão, chaves                                                | Ver E3                                                                                  |
+| Bloqueio de jogadores legítimos                    | Contadores `simulated_block:*` por dia, comparados com os horários de uso                                                  | Sem IP nem e-mail: não identifica **quem** foi afetado, só **quanto** e **qual limite** |
 
-### Melhoria em revisão: PR #49 (R2, ainda não integrada)
+**Garantias da telemetria** (testadas, inclusive com Redis real no CI):
 
-1. **Eventos estruturados:** uma linha JSON por evento (`event`: `simulated_block`, `block`,
-   `store_failure`, `circuit_open`), com `mode` e o contador. Sem IP, e-mail, chave, URL ou token.
-   `circuit_open` é registrado só na transição de fechado para aberto.
-2. **Contadores diários no próprio Redis** (`RATE_LIMIT_METRICS`): hash
-   `mb:<ambiente>:rl:metrics:AAAA-MM-DD`, com **retenção de 30 dias**. Os contadores sobrevivem à
-   retenção de 1 hora da Vercel.
-   - `events` (padrão): +1 comando por decisão de bloqueio; nenhum custo no uso normal.
-   - `full`: soma +1 comando por login ou cadastro concluído (+8% a +11%), com a faixa de latência
-     do limitador (`limiterMs`).
-   - `off`: só os logs.
-3. **Falhas do próprio Redis não são gravadas nele.** Ficam no log e nas métricas da instância.
+- uma falha só da gravação de métricas (`HINCRBY` ou o script com `EXPIRE`) não abre o disjuntor,
+  não marca a requisição como falha e não muda a decisão; a próxima tentativa passa normalmente
+  pelo limitador;
+- a gravação respeita o orçamento de 800 ms, com prazo próprio de **150 ms** (provisório), e é
+  pulada quando o armazenamento essencial já falhou;
+- na 1ª escrita do dia de cada instância, incremento e expiração de 30 dias vão num **único script
+  Lua atômico**, então não existe hash incrementado sem expiração por falha entre os dois. Se a
+  resposta se perder, a próxima escrita pede a expiração de novo;
+- logs só com tipo e código de erro, contadores e nomes de limite: sem IP, e-mail, chave, HMAC, URL
+  ou token.
 
-Detalhes, dimensionamento e leitura: `implantacao.md` §7.1, depois da integração do #49.
-
-Enquanto o #49 não for integrado, o modo `log` só pode ser acompanhado em **janelas manuais de até
-1 hora** nos logs da Vercel, somadas ao painel do Upstash.
+**Leitura dos contadores:** `HGETALL mb:production:rl:metrics:AAAA-MM-DD` pelo console do Upstash,
+ou pela API REST com o token **somente leitura**. Nunca cole o token em Issues, PRs ou logs.
+Detalhes e dimensionamento: [`implantacao.md` §7.1](implantacao.md#observabilidade-eventos-estruturados-e-métricas-agregadas-risco-r2).
 
 ## 4. Checklist de ativação controlada
 
 ### Fase 0 — antes de tudo (sem efeito em produção)
 
-- [ ] CI verde na `main`, incluindo todos os testes com Redis real (11 hoje; 13 com o #49).
+- [ ] CI verde na `main`, incluindo os 14 testes com Redis real, sem testes ignorados.
 - [ ] Regressão local: `npm run lint`, `npm run format:check`, `npm run build`, `npm test`, `npm run test:e2e` e suítes de QA.
-- [ ] Decisão sobre o #49 (R2). R1 (#48) e R3 (#47) já estão integrados.
+- [x] R1 (#48), R2 (#49) e R3 (#47) integrados (concluído em 01/12/2026).
 - [ ] Teste manual do aviso de `429` com leitor de tela (VoiceOver ou NVDA), localmente, com resposta simulada.
 
 ### Fase 1 — conexão preparada, limitador desligado
@@ -112,15 +108,18 @@ Com `off`, nenhuma conexão é aberta. A verificação do item 5 confere a **for
 
 ### Fase 2 — modo `log` (conta e registra, sem bloquear ninguém)
 
-1. Alterar somente `RATE_LIMIT_MODE=log` e fazer um novo deploy.
+1. Alterar `RATE_LIMIT_MODE=log` e cadastrar `RATE_LIMIT_METRICS=full` (recomendado nesta fase); novo deploy.
 2. **Logo em seguida** (validação não destrutiva):
    - [ ] `npm run smoke -- https://misteriobox.vercel.app` (somente leitura) → 8/8.
    - [ ] Logs da Vercel: a linha `[ratelimit] limitador ativo` com `"effectiveMode":"log"`. Se aparecer `CONFIGURAÇÃO INVÁLIDA`, a proteção está **desativada** (a API continua no ar): ver seção 5.
    - [ ] A responsável faz **um** login real com a própria conta, pelo site.
    - [ ] Logs da Vercel na última hora: **nenhum** `[ratelimit] armazenamento indisponível`.
-   - [ ] Painel do Upstash → Usage: o número de chaves (Key Space) aumentou e aparecem os comandos `EVAL` e `DEL`, o que confirma que o limitador chegou ao Redis.
+   - [ ] Painel do Upstash → Usage: o número de chaves (Key Space) aumentou e aparecem os comandos `EVAL`, `HINCRBY` e `DEL`, o que confirma que o limitador chegou ao Redis.
+   - [ ] `HGETALL mb:production:rl:metrics:<data de hoje, UTC>` mostra `requests:login:<faixa>` (ou `requests:register:…`) e `TTL` da chave perto de 30 dias (2.592.000 s).
+   - [ ] Logs: nenhum `telemetry_failure`. Se aparecer, a proteção segue normal, mas as métricas do dia ficam incompletas: ver seção 5.
 3. **Observação de no mínimo 7 dias**, incluindo um fim de semana e qualquer evento previsto com muitos jogadores na mesma rede:
-   - logs da Vercel em janelas de até 1 hora, nos horários de uso;
+   - contadores diários (`HGETALL`), uma vez por dia: bloqueios simulados, faixas de latência e requisições;
+   - logs da Vercel em janelas de até 1 hora, para eventos que só existem no log (`store_failure`, `circuit_open`, `telemetry_failure`);
    - painel do Upstash diariamente (tendência no Daily Request; consumo efetivo do período; latência p50/p99; erros).
 
 **Proibido nesta fase:** testes de força bruta ou de carga contra a produção. Para ver um `429`
@@ -135,7 +134,7 @@ Todos precisam ser atendidos e registrados na Issue #41:
 | E1  | ≥ 7 dias em `log` sem incidente do jogo                                                                                                                                                                                          | Histórico de deploys; smoke test somente leitura 8/8 ao fim do período               |
 | E2  | Redis estável: nenhum `armazenamento indisponível` nas janelas observadas; nenhum `ERR max requests limit exceeded`; latência dentro dos limites **provisórios** de [E2 em detalhe](#e2-em-detalhe-latência-limites-provisórios) | Logs da Vercel; painel do Upstash                                                    |
 | E3  | Consumo **efetivo contabilizado pelo Upstash**, projetado para 30 dias, ≤ 50% da cota gratuita (≤ 250 mil comandos/mês), e coerente com a estimativa                                                                             | Ver [E3 em detalhe](#e3-em-detalhe-requisições-comandos-estimados-e-consumo-efetivo) |
-| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`                                                                                        | Logs e, se o #49 for integrado, os contadores diários `simulated_block:*` (seção 3)  |
+| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`                                                                                        | Contadores diários `simulated_block:*` (seção 3) e logs                              |
 | E5  | Aviso acima de 15 min tratado (seção 6, R3)                                                                                                                                                                                      | **Atendido:** #47 integrado em 30/11/2026                                            |
 | E6  | Aprovação explícita da responsável                                                                                                                                                                                               | Comentário na Issue #41                                                              |
 
@@ -148,14 +147,13 @@ para a função. A recalibração deve ser registrada na Issue #41 antes do `enf
 - **O que cada número mede:**
   - **Latência do serviço no painel do Upstash (p50/p99):** tempo de processamento dentro do Upstash.
     Não inclui a rede entre a função da Vercel e o banco, nem o HTTPS da API REST.
-  - **Tempo gasto pelo limitador na requisição:** é o que afeta o jogador. Hoje só é visível pela
-    duração total da função. Com o #49 (R2, `RATE_LIMIT_METRICS=full`), passa a ser medido por faixa
-    (`requests:<login|register>:le50|le200|lt800|budget_exhausted`).
+  - **Tempo gasto pelo limitador na requisição:** é o que afeta o jogador. Com `RATE_LIMIT_METRICS=full`, é
+    medido por faixa (`requests:<login|register>:le50|le200|lt800|budget_exhausted`).
 - **Por que 50 ms no p99 do serviço:** os comandos do limitador são pequenos (`EVAL` com
   `INCR`/`PEXPIRE`/`PTTL` e `DEL` em uma chave). No servidor, devem levar poucos milissegundos.
   Um p99 acima de 50 ms indica degradação do serviço ou do plano, e não da rede. O valor é uma
   margem conservadora, não um dado medido neste projeto.
-- **Limite de referência do tempo do limitador (com R2):** p95 de `limiterMs` ≤ 200 ms,
+- **Limite de referência do tempo do limitador:** p95 de `limiterMs` ≤ 200 ms,
   também **provisório**:
   - um login faz até três rodadas de comandos em sequência (verificação por IP, verificação da conta
     e registro do resultado);
@@ -173,11 +171,11 @@ para a função. A recalibração deve ser registrada na Issue #41 antes do `enf
 
 São três grandezas diferentes, que **não podem ser trocadas entre si**.
 
-| Grandeza               | O que é                                                                                                                                                            | Fonte                                                                                                                    | Uso                                     |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-| **Requisições**        | Chamadas a `POST /api/auth/login` e `POST /api/auth/register`                                                                                                      | Observabilidade da Vercel (se o plano mostrar contagem por rota) ou, com o #49 em `full`, a soma dos campos `requests:*` | Entrada do modelo                       |
-| **Comandos estimados** | Requisições × comandos por tipo (tabela de [`implantacao.md` §7.1](implantacao.md#71-limitador-de-tentativas-de-login-e-cadastro-issue-41): 9 a 13 por requisição) | Modelo de contagem verificado contra Redis real no CI, **não** contra a cobrança                                         | Previsão e verificação de coerência     |
-| **Consumo efetivo**    | O que o Upstash contabiliza contra a cota do plano                                                                                                                 | Indicador de uso do período mostrado pelo próprio Upstash (anote o nome exato do indicador e a data na primeira leitura) | **Único valor aceito como comprovação** |
+| Grandeza               | O que é                                                                                                                                                                                                                               | Fonte                                                                                                                              | Uso                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| **Requisições**        | Chamadas a `POST /api/auth/login` e `POST /api/auth/register`                                                                                                                                                                         | Observabilidade da Vercel (se o plano mostrar contagem por rota) ou, com `RATE_LIMIT_METRICS=full`, a soma dos campos `requests:*` | Entrada do modelo                       |
+| **Comandos estimados** | Requisições × comandos por tipo (tabela de [`implantacao.md` §7.1](implantacao.md#71-limitador-de-tentativas-de-login-e-cadastro-issue-41): 9 a 13 por requisição, mais as métricas: +1 por bloqueio e, em `full`, +1 por requisição) | Modelo de contagem verificado contra Redis real no CI, **não** contra a cobrança                                                   | Previsão e verificação de coerência     |
+| **Consumo efetivo**    | O que o Upstash contabiliza contra a cota do plano                                                                                                                                                                                    | Indicador de uso do período mostrado pelo próprio Upstash (anote o nome exato do indicador e a data na primeira leitura)           | **Único valor aceito como comprovação** |
 
 O gráfico diário do painel (Daily Request) serve para acompanhar a tendência. **Não** deve ser
 usado sozinho como comprovação: antes, confirme que ele soma o mesmo que o indicador de consumo
@@ -198,7 +196,7 @@ do período. Até essa confirmação, o critério usa o consumo efetivo.
    Registre a explicação na #41.
 
 4. Sem contagem de requisições confiável, **não há como fazer a verificação de coerência**. Nesse
-   caso, o E3 só é atendido com o #49 em `full`, ou com uma decisão explícita da
+   caso, o E3 só é atendido com `RATE_LIMIT_METRICS=full`, ou com uma decisão explícita da
    responsável de aceitar apenas o limite de 250 mil.
 
 ### Fase 3 — `enforce`
@@ -217,28 +215,31 @@ do período. Até essa confirmação, o critério usa o consumo efetivo.
 | Log `[ratelimit] armazenamento indisponível {"name":"UpstashError",…}`                                                         | Token ou URL errados, token só de leitura, banco removido ou cota esgotada                                                 | Conferir o banco e o token no painel; com cota esgotada, os comandos voltam no mês seguinte ou com mudança de plano (decisão). O jogo continua disponível (fail-open) |
 | Nenhuma chave nova no Upstash após um login                                                                                    | Modo ainda `off`, deploy antigo ou variáveis em outro ambiente                                                             | Conferir `RATE_LIMIT_MODE` em Production e se houve novo deploy                                                                                                       |
 | Chaves `mb:preview:` no banco                                                                                                  | Variáveis cadastradas também no Preview                                                                                    | Remover as variáveis do Preview                                                                                                                                       |
+| Log `telemetry_failure`                                                                                                        | Gravação de métricas falhou ou passou de 150 ms (Redis lento, cota esgotada)                                               | A proteção **não** é afetada. Se for frequente, verificar latência e cota no painel; se preciso, `RATE_LIMIT_METRICS=off` + novo deploy                               |
+| Hash `metrics:<dia>` sem expiração (`TTL` = -1)                                                                                | Não esperado: incremento e expiração vão no mesmo script                                                                   | Registrar na #41; `EXPIRE <chave> 2592000` pelo console corrige                                                                                                       |
 | Jogadores reclamando de "Aguarde um pouco" em `enforce`                                                                        | Limite baixo para o uso real (ex.: IP compartilhado)                                                                       | `RATE_LIMIT_MODE=log` + novo deploy; ajustar o limite; reavaliar                                                                                                      |
 
 ## 6. Riscos reavaliados e recomendações
 
-| #   | Risco                                                                       | Avaliação                                                                                              | Recomendação                                                                                                                                                                                                                                                                  |
-| --- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1  | Configuração inválida derrubava a API inteira                               | Validação fail-fast na carga da função                                                                 | **Tratado (#48, integrado em 30/11/2026):** em ambiente publicado, o limitador fica `off` (ou o ajuste volta ao padrão) e o log sinaliza a proteção desativada, sem valores. Risco residual: proteção desligada sem ninguém ver o log; por isso a verificação nas fases 1 e 2 |
-| R2  | **Observabilidade insuficiente no Hobby** (logs por 1 hora, sem Log Drains) | Os critérios E2 a E4 dependem de observação manual frágil                                              | **Antes do `log`:** #49 (eventos estruturados e contadores diários no Redis), **aguardando aprovação**                                                                                                                                                                        |
-| R3  | Espera acima de 15 min no frontend                                          | O limite diário de cadastro pode pedir até 24 h                                                        | **Tratado (#47, integrado em 30/11/2026):** "tente novamente mais tarde", sem prazo e sem anúncio de liberação                                                                                                                                                                |
-| R4  | Ataque contínuo ocupando a espera da conta                                  | Documentado e testado (etapa 1): o jogador pode receber `429` enquanto o ataque durar                  | Após dados do modo `log`, avaliar permitir origens que já entraram com sucesso. Issue separada, se aprovada                                                                                                                                                                   |
-| R5  | Redis indisponível                                                          | Fail-open dentro de 800 ms, disjuntor de 10 s; o jogo continua, sem proteção                           | Aceito. Monitorar pelo log e pelo painel                                                                                                                                                                                                                                      |
-| R6  | Cota gratuita esgotada                                                      | Comandos recusados (`ERR max requests limit exceeded`) → fail-open; sem cobrança sem meio de pagamento | Critério E3; regra opcional do Vercel WAF contra inundação; **não** cadastrar cartão sem decisão                                                                                                                                                                              |
-| R7  | IP compartilhado (sala de aula, NAT)                                        | Limites altos por IP (60 logins / 5 min; 40 cadastros / 10 min)                                        | Durante eventos, manter o modo `log` ou aumentar temporariamente `RATE_LIMIT_REGISTER_IP_MAX` (exige novo deploy)                                                                                                                                                             |
+| #   | Risco                                                                   | Avaliação                                                                                              | Recomendação                                                                                                                                                                                                                                                                  |
+| --- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | Configuração inválida derrubava a API inteira                           | Validação fail-fast na carga da função                                                                 | **Tratado (#48, integrado em 30/11/2026):** em ambiente publicado, o limitador fica `off` (ou o ajuste volta ao padrão) e o log sinaliza a proteção desativada, sem valores. Risco residual: proteção desligada sem ninguém ver o log; por isso a verificação nas fases 1 e 2 |
+| R2  | Observabilidade insuficiente no Hobby (logs por 1 hora, sem Log Drains) | Os critérios E2 a E4 dependiam de observação manual frágil                                             | **Tratado (#49, integrado em 01/12/2026):** eventos estruturados e contadores diários com 30 dias, sem dados pessoais. Falhas de telemetria isoladas da proteção. Risco residual: falhas do Redis e do disjuntor só existem no log de 1 hora                                  |
+| R3  | Espera acima de 15 min no frontend                                      | O limite diário de cadastro pode pedir até 24 h                                                        | **Tratado (#47, integrado em 30/11/2026):** "tente novamente mais tarde", sem prazo e sem anúncio de liberação                                                                                                                                                                |
+| R4  | Ataque contínuo ocupando a espera da conta                              | Documentado e testado (etapa 1): o jogador pode receber `429` enquanto o ataque durar                  | Após dados do modo `log`, avaliar permitir origens que já entraram com sucesso. Issue separada, se aprovada                                                                                                                                                                   |
+| R5  | Redis indisponível                                                      | Fail-open dentro de 800 ms, disjuntor de 10 s; o jogo continua, sem proteção                           | Aceito. Monitorar pelo log e pelo painel                                                                                                                                                                                                                                      |
+| R6  | Cota gratuita esgotada                                                  | Comandos recusados (`ERR max requests limit exceeded`) → fail-open; sem cobrança sem meio de pagamento | Critério E3; regra opcional do Vercel WAF contra inundação; **não** cadastrar cartão sem decisão                                                                                                                                                                              |
+| R7  | IP compartilhado (sala de aula, NAT)                                    | Limites altos por IP (60 logins / 5 min; 40 cadastros / 10 min)                                        | Durante eventos, manter o modo `log` ou aumentar temporariamente `RATE_LIMIT_REGISTER_IP_MAX` (exige novo deploy)                                                                                                                                                             |
 
 ## 7. Rollback
 
-| Situação                         | Ação                                                                                                        | Tempo               |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------- |
-| API fora do ar após o deploy     | **Instant Rollback** na Vercel (Deployments → deploy anterior)                                              | Imediato, sem build |
-| Bloqueios indevidos em `enforce` | `RATE_LIMIT_MODE=log` + novo deploy                                                                         | Um deploy           |
-| Problema com o Upstash           | `RATE_LIMIT_MODE=off` + novo deploy. Com `off`, nenhuma conexão é aberta                                    | Um deploy           |
-| Remover tudo                     | Remover as variáveis `RATE_LIMIT_*` e `UPSTASH_*` + novo deploy; o banco do Upstash pode ser apagado depois | Um deploy           |
+| Situação                             | Ação                                                                                                        | Tempo               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------- |
+| API fora do ar após o deploy         | **Instant Rollback** na Vercel (Deployments → deploy anterior)                                              | Imediato, sem build |
+| Bloqueios indevidos em `enforce`     | `RATE_LIMIT_MODE=log` + novo deploy                                                                         | Um deploy           |
+| Problema com o Upstash               | `RATE_LIMIT_MODE=off` + novo deploy. Com `off`, nenhuma conexão é aberta                                    | Um deploy           |
+| Métricas custando demais ou falhando | `RATE_LIMIT_METRICS=off` (ou `events`) + novo deploy; a proteção não muda                                   | Um deploy           |
+| Remover tudo                         | Remover as variáveis `RATE_LIMIT_*` e `UPSTASH_*` + novo deploy; o banco do Upstash pode ser apagado depois | Um deploy           |
 
 Não há migração nem dado de jogador envolvido: os contadores ficam só no Redis e expiram sozinhos
-(janelas de até 24 horas).
+(janelas de até 24 horas; métricas diárias em 30 dias).
