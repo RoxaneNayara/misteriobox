@@ -310,9 +310,13 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 
 ## 7.1 Limitador de tentativas de login e cadastro (Issue #41)
 
-**Estado:** núcleo (etapa 1) e adaptador Upstash Redis (etapa 2) implementados; limitador
-**desativado** (`RATE_LIMIT_MODE=off`, padrão). Nada muda em produção sem aprovação explícita e sem
-as variáveis abaixo cadastradas pela responsável.
+**Estado:** núcleo (etapa 1), adaptador Upstash Redis (etapa 2), aviso de `429` no frontend
+(etapa 3), espera acima de 15 min (R3, #47), configuração inválida sem derrubar a API (R1, #48)
+e eventos estruturados com métricas diárias (R2, #49) implementados; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
+padrão `off`). Nenhum banco Upstash foi criado e nenhuma variável foi cadastrada na Vercel. A
+ativação controlada (fases `off` → `log` → `enforce`), os critérios objetivos para o bloqueio, a
+observabilidade, os riscos reavaliados e o rollback estão em
+[**`rate-limit-ativacao.md`**](rate-limit-ativacao.md) (etapa 4A).
 
 | Endpoint | Chave                  | Limite inicial                                       | O que conta                        |
 | -------- | ---------------------- | ---------------------------------------------------- | ---------------------------------- |
@@ -473,19 +477,15 @@ disponível (sem proteção até a cota renovar). A regra opcional do Vercel WAF
 O plano gratuito permite um banco por conta; recomenda-se manter o Preview com o limitador
 **desativado** ou usar um banco próprio para ele, para não dividir a cota de Production.
 
-### Ativação (etapa futura, somente com aprovação)
+### Ativação (somente com aprovação)
 
-Ações da responsável, nesta ordem:
+Ainda **não executada**. O passo a passo em fases — variáveis cadastradas com `off`, depois `log` por
+no mínimo 7 dias, critérios E1–E6 e só então `enforce` — e o rollback estão em
+[`rate-limit-ativacao.md`](rate-limit-ativacao.md). **Atenção:** no Upstash, cadastrar um meio de
+pagamento converte automaticamente os bancos gratuitos para o plano pago por uso.
 
-1. Criar um banco Redis no Upstash (plano gratuito), em região próxima da função na Vercel.
-2. Em **Vercel → Settings → Environment Variables**, somente em **Production**:
-   `RATE_LIMIT_STORE=upstash`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`,
-   `RATE_LIMIT_KEY_SECRET` (gerado com `openssl rand -hex 32`) e `RATE_LIMIT_MODE=log`.
-3. Novo deploy; observar os logs `[ratelimit] bloqueio simulado` por alguns dias.
-4. Ajustar limites, se preciso, e só então `RATE_LIMIT_MODE=enforce`.
-
-**Rollback:** `RATE_LIMIT_MODE=off` + novo deploy, ou Instant Rollback da Vercel. Os contadores
-expiram sozinhos; nenhuma migração de banco é necessária.
+**Rollback rápido:** Instant Rollback da Vercel (API fora do ar) ou `RATE_LIMIT_MODE=off` + novo
+deploy. Os contadores expiram sozinhos; nenhuma migração de banco é necessária.
 
 ## 8. Segurança — verificações antes da publicação
 

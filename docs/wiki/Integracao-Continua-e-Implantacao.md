@@ -7,7 +7,9 @@
 
 O workflow `.github/workflows/ci.yml`
 roda a cada `push` e `pull request` para `main`, com permissão somente de leitura do repositório
-(`contents: read`) e sem segredos: tudo sobe dentro do próprio runner, com MongoDB em memória.
+(`contents: read`) e sem segredos: tudo sobe dentro do próprio runner, com MongoDB em memória. Os
+testes do limitador de tentativas (Issue #41) usam Redis real em serviços do próprio runner (`redis`
+e um emulador da API REST do Upstash, fixado por digest), sem acesso a nenhum banco externo.
 
 | Etapa                                      | Comando                                                 |
 | ------------------------------------------ | ------------------------------------------------------- |
