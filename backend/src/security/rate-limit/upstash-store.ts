@@ -13,7 +13,9 @@ import type { Clock, CounterState, RateLimitStore } from './store';
  * faturamento real só pode ser confirmado no serviço gerenciado.
  * - `increment`: EVAL + INCR + PEXPIRE (1º da janela) ou EVAL + INCR + PTTL (demais) = 3;
  * - `get`: EVAL + GET (contador inexistente) = 2, ou EVAL + GET + PTTL = 3;
- * - `reset`: DEL = 1.
+ * - `reset`: DEL = 1;
+ * - `incrementMetric` (risco R2): HINCRBY = 1; na primeira escrita do dia por instância, um script
+ *   atômico EVAL + HINCRBY + EXPIRE = 3 (incremento e expiração juntos, sem falha parcial).
  */
 export const INCREMENT_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
@@ -27,6 +29,16 @@ if ttl < 0 then
   ttl = tonumber(ARGV[1])
 end
 return {count, ttl}
+`.trim();
+
+/**
+ * Métricas (R2): incremento e expiração no mesmo script. O Redis executa o script inteiro de uma
+ * vez, então não existe hash incrementado sem expiração por falha entre os dois comandos.
+ */
+export const METRIC_WITH_TTL_SCRIPT = `
+redis.call('HINCRBY', KEYS[1], ARGV[1], 1)
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
 `.trim();
 
 export const GET_SCRIPT = `
@@ -45,6 +57,7 @@ export interface RedisScriptClient {
     args: TArgs,
   ): Promise<TData>;
   del(...keys: string[]): Promise<number>;
+  hincrby(key: string, field: string, increment: number): Promise<number>;
 }
 
 export interface UpstashConnection {
@@ -108,5 +121,13 @@ export class UpstashRateLimitStore implements RateLimitStore {
 
   async reset(key: string): Promise<void> {
     await this.client.del(key);
+  }
+
+  async incrementMetric(key: string, field: string, ttlSeconds?: number): Promise<void> {
+    if (ttlSeconds === undefined) {
+      await this.client.hincrby(key, field, 1);
+      return;
+    }
+    await this.client.eval(METRIC_WITH_TTL_SCRIPT, [key], [field, String(ttlSeconds)]);
   }
 }

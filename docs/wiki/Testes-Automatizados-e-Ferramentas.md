@@ -31,6 +31,7 @@ Próxima: [Integração contínua](Integracao-Continua-e-Implantacao)
 | `log-safety.test.ts`                 | Senhas demonstrativas nunca exibidas; erros inesperados sem dados em produção     |
 | `persistence-documentation.test.ts`  | A documentação diferencia o Atlas persistente do banco em memória local           |
 | `rate-limit-config-safety.test.ts`   | Configuração inválida do limitador: API disponível e aviso sem valores            |
+| `rate-limit-observability.test.ts`   | Eventos estruturados e métricas diárias do limitador, sem dados pessoais          |
 
 ### Integração (`backend/tests/integration/`)
 

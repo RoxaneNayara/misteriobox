@@ -12,6 +12,7 @@ import { RateLimiter } from '../../src/security/rate-limit/limiter';
 import {
   GET_SCRIPT,
   INCREMENT_SCRIPT,
+  METRIC_WITH_TTL_SCRIPT,
   UpstashRateLimitStore,
   type RedisScriptClient,
 } from '../../src/security/rate-limit/upstash-store';
@@ -89,12 +90,18 @@ function countingClient() {
       usage.scripts += 1;
       if (script === INCREMENT_SCRIPT)
         usage.commands += 3; // EVAL + INCR + (PEXPIRE ou PTTL)
+      else if (script === METRIC_WITH_TTL_SCRIPT)
+        usage.commands += 3; // EVAL + HINCRBY + EXPIRE
       else if (script === GET_SCRIPT) usage.commands += result === null ? 2 : 3; // EVAL + GET (+ PTTL)
       return result as never;
     },
     async del(...keys) {
       usage.commands += 1;
       return client.del(...keys);
+    },
+    async hincrby(key, field, increment) {
+      usage.commands += 1;
+      return client.hincrby(key, field, increment);
     },
   };
   return { client: counted, usage };
@@ -113,6 +120,8 @@ function config(overrides: Partial<RateLimitConfig> = {}): RateLimitConfig {
       false,
     ),
     keyPrefix: PREFIX,
+    // Os testes 1–10 e a contagem de comandos medem só os contadores; as métricas (R2) têm teste próprio.
+    metrics: 'off',
     trustVercelHeader: true,
     login: {
       ip: { max: 20, windowSeconds: 60 },
@@ -369,5 +378,178 @@ describe.skipIf(!URL || !TOKEN)('Limitador com Upstash Redis real (emulador REST
         loginSucesso: loginFirst,
       }),
     );
+  });
+
+  it('11. métricas agregadas (R2): HINCRBY no hash diário, expiração de 30 dias e custo medido', async () => {
+    const { limiter, usage } = install({
+      metrics: 'full',
+      telemetryTimeoutMs: 800, // CI compartilhado: evita perder escritas por lentidão do runner
+      mode: 'log',
+      register: {
+        ip: { max: 1, windowSeconds: 600 },
+        ipDaily: { max: 100, windowSeconds: 86400 },
+        email: { max: 50, windowSeconds: 3600 },
+      },
+    });
+    const ip = '203.0.113.211';
+    expect((await register(ip)).status).toBe(201);
+    const afterFirst = usage.commands;
+    expect((await register(ip)).status).toBe(201); // modo log: bloqueio simulado, sem 429
+    const afterSecond = usage.commands;
+
+    const day = new Date().toISOString().slice(0, 10);
+    const key = `${PREFIX}metrics:${day}`;
+    const fields = await raw<string[]>(['HGETALL', key]);
+    const hash = Object.fromEntries(
+      Array.from({ length: fields.length / 2 }, (_, index) => [
+        fields[2 * index],
+        Number(fields[2 * index + 1]),
+      ]),
+    );
+    expect(hash['simulated_block:register-ip']).toBe(1);
+    const latency = Object.entries(hash).filter(([field]) =>
+      field.startsWith('requests:register:'),
+    );
+    expect(latency.reduce((sum, [, count]) => sum + count, 0)).toBe(2);
+    const ttl = await raw<number>(['TTL', key]);
+    expect(ttl).toBeGreaterThan(29 * 24 * 3600);
+    expect(ttl).toBeLessThanOrEqual(30 * 24 * 3600);
+    // Nenhum dado pessoal no nome dos campos.
+    for (const field of Object.keys(hash)) expect(field).toMatch(/^[a-z_]+:[a-z0-9_:-]+$/);
+
+    // Custo medido no Redis real (modelo de contagem): cadastro = 9 comandos dos contadores;
+    // 1º cadastro: + script atômico EVAL + HINCRBY + EXPIRE (1ª escrita do dia nesta instância) = 12;
+    // 2º cadastro com bloqueio simulado: 9 + HINCRBY do bloqueio + HINCRBY da latência = 11.
+    expect(afterFirst).toBe(12);
+    expect(afterSecond - afterFirst).toBe(11);
+    expect(limiter.metrics.storeFailures).toBe(0);
+  });
+
+  it('12. métricas com instâncias concorrentes: soma exata e expiração de 30 dias mantida', async () => {
+    const instances = Array.from({ length: 3 }, () => {
+      const { client, usage } = countingClient();
+      let expires = 0;
+      const counted: RedisScriptClient = {
+        ...client,
+        async eval(script, keys, args) {
+          if (script === METRIC_WITH_TTL_SCRIPT) expires += 1;
+          return client.eval(script, keys, args);
+        },
+      };
+      const limiter = new RateLimiter(
+        config({
+          metrics: 'full',
+          telemetryTimeoutMs: 800,
+          mode: 'log',
+          keyPrefix: `${PREFIX}concorrentes:`,
+        }),
+        new UpstashRateLimitStore(counted),
+        Date.now,
+        quietLogger(),
+      );
+      return { limiter, usage, expireCalls: () => expires };
+    });
+    // 3 instâncias × 20 fins de requisição simultâneos no mesmo hash diário.
+    await Promise.all(
+      instances.flatMap(({ limiter }) =>
+        Array.from({ length: 20 }, () => limiter.finishRequest('login', limiter.startBudget())),
+      ),
+    );
+    const key = `${PREFIX}concorrentes:metrics:${new Date().toISOString().slice(0, 10)}`;
+    const fields = await raw<string[]>(['HGETALL', key]);
+    const total = fields
+      .filter((_, index) => index % 2 === 1)
+      .reduce((sum, value) => sum + Number(value), 0);
+    expect(total).toBe(60);
+    const ttl = await raw<number>(['TTL', key]);
+    expect(ttl).toBeGreaterThan(29 * 24 * 3600);
+    expect(ttl).toBeLessThanOrEqual(30 * 24 * 3600);
+    for (const instance of instances) {
+      // Cada instância define a expiração ao menos uma vez (as primeiras escritas simultâneas
+      // podem repetir o EXPIRE, que é idempotente) e nenhuma falha ocorre.
+      expect(instance.expireCalls()).toBeGreaterThanOrEqual(1);
+      expect(instance.limiter.metrics.storeFailures).toBe(0);
+      expect(instance.limiter.metrics.telemetryFailures).toBe(0);
+    }
+    // Depois das primeiras escritas, novas escritas não repetem o EXPIRE.
+    const before = instances.map((instance) => instance.expireCalls());
+    await Promise.all(
+      instances.map(({ limiter }) => limiter.finishRequest('login', limiter.startBudget())),
+    );
+    expect(instances.map((instance) => instance.expireCalls())).toEqual(before);
+  });
+
+  it('13. falha de telemetria com Redis real: HINCRBY/EXPIRE falham, contadores funcionam, 429 e TTL preservados', async () => {
+    const { client } = countingClient();
+    let failMetrics = true;
+    let ttlScriptsLost = 1;
+    const flaky: RedisScriptClient = {
+      ...client,
+      async hincrby(key, field, increment) {
+        if (failMetrics)
+          throw Object.assign(new Error('HINCRBY indisponível'), { name: 'UpstashError' });
+        return client.hincrby(key, field, increment);
+      },
+      async eval(script, keys, args) {
+        if (script !== METRIC_WITH_TTL_SCRIPT) return client.eval(script, keys, args);
+        const result = await client.eval(script, keys, args);
+        // Falha parcial vista pelo cliente: o script executou, mas a resposta "se perdeu".
+        if (ttlScriptsLost > 0) {
+          ttlScriptsLost -= 1;
+          throw Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+        }
+        return result as never;
+      },
+    };
+    const logger = quietLogger();
+    const prefix = `${PREFIX}telemetria:`;
+    const limiter = new RateLimiter(
+      config({
+        metrics: 'full',
+        telemetryTimeoutMs: 800,
+        keyPrefix: prefix,
+        register: {
+          ip: { max: 2, windowSeconds: 600 },
+          ipDaily: { max: 100, windowSeconds: 86400 },
+          email: { max: 50, windowSeconds: 3600 },
+        },
+      }),
+      new UpstashRateLimitStore(flaky),
+      Date.now,
+      logger,
+    );
+    setRateLimiter(limiter);
+    const ip = '203.0.113.213';
+    expect((await register(ip)).status).toBe(201); // script com TTL: resposta perdida
+    expect((await register(ip)).status).toBe(201); // script com TTL de novo (sucesso)
+    const blocked = await register(ip); // bloqueio real; HINCRBY do evento falha
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    // A falha de telemetria não abriu o disjuntor: a próxima tentativa ainda é limitada.
+    expect((await register(ip)).status).toBe(429);
+    expect(limiter.metrics.storeFailures).toBe(0);
+    expect(limiter.metrics.circuitOpenings).toBe(0);
+    expect(limiter.metrics.telemetryFailures).toBeGreaterThanOrEqual(3);
+    // Outro IP segue normal.
+    expect((await register('203.0.113.214')).status).toBe(201);
+
+    // Hash do dia existe e tem expiração (definida mesmo com a 1ª resposta perdida).
+    const key = `${prefix}metrics:${new Date().toISOString().slice(0, 10)}`;
+    const ttl = await raw<number>(['TTL', key]);
+    expect(ttl).toBeGreaterThan(29 * 24 * 3600);
+    expect(ttl).toBeLessThanOrEqual(30 * 24 * 3600);
+    // Log seguro: só telemetry_failure (limitado), sem e-mail, IP, URL ou token.
+    const lines = [...logger.warn.mock.calls, ...logger.error.mock.calls].map((call) =>
+      call.join(' '),
+    );
+    expect(lines.some((line) => line.includes('telemetry_failure'))).toBe(true);
+    expect(lines.some((line) => /store_failure|circuit_open/.test(line))).toBe(false);
+    for (const line of lines) {
+      expect(line).not.toContain('203.0.113');
+      expect(line).not.toContain(TOKEN!);
+      expect(line).not.toContain(URL!);
+      expect(line).not.toMatch(/@example\.com/);
+    }
+    failMetrics = false;
   });
 });

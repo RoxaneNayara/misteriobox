@@ -128,6 +128,7 @@ export async function recordLoginOutcome(
   const budget = budgetOf(response, limiter);
   if (succeeded) await limiter.recordLoginSuccess(email, budget);
   else await limiter.recordLoginFailure(ipOf(request, response, limiter), email, budget);
+  await limiter.finishRequest('login', budget);
 }
 
 /** Antes da validação e do bcrypt: cadastros por IP (janela curta e diária). */
@@ -162,5 +163,6 @@ export async function registerEmailGuard(request: Request, response: Response, n
     response,
     await limiter.checkRegisterEmail(String(request.body.email), budgetOf(response, limiter)),
   );
+  await limiter.finishRequest('register', budgetOf(response, limiter));
   next();
 }
