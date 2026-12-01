@@ -24,6 +24,12 @@ export type RateLimitMetricsLevel = 'off' | 'events' | 'full';
 /** Retenção das métricas diárias no armazenamento. */
 export const RATE_LIMIT_METRICS_RETENTION_DAYS = 30;
 
+/**
+ * Prazo padrão de uma gravação de métricas: a telemetria nunca atrasa a resposta tanto quanto as
+ * operações essenciais (provisório; ver E2 no guia).
+ */
+export const DEFAULT_TELEMETRY_TIMEOUT_MS = 150;
+
 export interface RateLimitRule {
   max: number;
   windowSeconds: number;
@@ -48,6 +54,11 @@ export interface RateLimitConfig {
   circuitOpenSeconds: number;
   /** Métricas agregadas por dia no armazenamento (sem dados pessoais). */
   metrics: RateLimitMetricsLevel;
+  /**
+   * Prazo máximo de uma gravação de métricas, dentro do orçamento da requisição (provisório). Fixo
+   * no código; só os testes o alteram.
+   */
+  telemetryTimeoutMs: number;
   /** Na Vercel, o IP do cliente vem de `x-vercel-forwarded-for` (cabeçalho controlado pela Vercel). */
   trustVercelHeader: boolean;
   login: {
@@ -318,6 +329,7 @@ export function resolveRateLimitConfig(source: EnvSource, deployed: boolean): Ra
     keySecret,
     keyPrefix: `mb:${environment}:rl:`,
     metrics,
+    telemetryTimeoutMs: DEFAULT_TELEMETRY_TIMEOUT_MS,
     timeoutMs,
     circuitOpenSeconds,
     trustVercelHeader: source.VERCEL === '1',

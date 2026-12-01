@@ -18,7 +18,8 @@ export interface RateLimitStore {
   reset(key: string): Promise<void>;
   /**
    * Métricas agregadas (risco R2): soma 1 ao campo `field` do hash `key`. Com `ttlSeconds`, define
-   * também a expiração do hash (o limitador pede isso só na primeira escrita do dia por instância).
+   * também a expiração do hash **na mesma operação atômica** (o limitador pede isso só na primeira
+   * escrita do dia por instância, ou de novo se ela falhar).
    */
   incrementMetric(key: string, field: string, ttlSeconds?: number): Promise<void>;
 }

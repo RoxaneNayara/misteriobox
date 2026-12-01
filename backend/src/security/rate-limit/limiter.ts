@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { describeDatabaseError } from '../../errors/database-errors';
 import {
+  DEFAULT_TELEMETRY_TIMEOUT_MS,
   RATE_LIMIT_METRICS_RETENTION_DAYS,
   type RateLimitConfig,
   type RateLimitRule,
@@ -50,7 +51,17 @@ export interface RateLimitMetrics {
   skippedOperations: number;
   /** Aberturas do disjuntor (transição de fechado para aberto). */
   circuitOpenings: number;
+  /** Falhas ou atrasos ao gravar métricas (telemetria). Não afetam a proteção nem o disjuntor. */
+  telemetryFailures: number;
+  /** Gravações de métricas puladas (disjuntor aberto, falha essencial ou orçamento esgotado). */
+  skippedTelemetry: number;
 }
+
+/** Prazo padrão de uma gravação de métricas (ver `RateLimitConfig.telemetryTimeoutMs`). */
+export const TELEMETRY_TIMEOUT_MS = DEFAULT_TELEMETRY_TIMEOUT_MS;
+
+/** Intervalo mínimo entre registros de falha de telemetria, por instância. */
+export const TELEMETRY_LOG_INTERVAL_MS = 60_000;
 
 type Logger = Pick<Console, 'warn' | 'error'>;
 
@@ -81,7 +92,11 @@ export class RateLimiter {
     storeFailures: 0,
     skippedOperations: 0,
     circuitOpenings: 0,
+    telemetryFailures: 0,
+    skippedTelemetry: 0,
   };
+
+  private telemetryLoggedAt = Number.NEGATIVE_INFINITY;
 
   /** Até quando (tempo real) o disjuntor fica aberto após uma falha do armazenamento. */
   private circuitOpenUntil = 0;
@@ -301,23 +316,69 @@ export class RateLimiter {
   async finishRequest(kind: RateLimitRequestKind, budget: RequestBudget): Promise<void> {
     if (!this.enabled || this.config.metrics !== 'full') return;
     const band = latencyBand(budget.limiterMs, this.config.timeoutMs);
-    await this.writeMetric(`requests:${kind}:${budget.failed ? 'store_failure' : band}`, budget);
+    await this.writeMetric(`requests:${kind}:${band}`, budget);
   }
 
   /**
-   * +1 no hash diário de métricas. Falhas do próprio armazenamento não podem ser contadas nele:
-   * ficam no log estruturado (`store_failure`, `circuit_open`) e nas métricas da instância.
+   * +1 no hash diário de métricas (telemetria). Separada das operações essenciais:
+   * - uma falha aqui **não** abre o disjuntor nem marca a requisição como falha; a proteção segue;
+   * - respeita o orçamento da requisição, limitada a `telemetryTimeoutMs` (150 ms);
+   * - é pulada quando o armazenamento essencial já falhou (disjuntor aberto ou falha na requisição);
+   * - falhas do próprio armazenamento não podem ser contadas nele: ficam no log e na instância.
    */
   private async writeMetric(field: string, budget: RequestBudget): Promise<void> {
+    const remaining = budget.deadline - this.realNow();
+    if (this.realNow() < this.circuitOpenUntil || budget.failed || remaining <= 0) {
+      this.metrics.skippedTelemetry += 1;
+      return;
+    }
     const key = `${this.config.keyPrefix}metrics:${metricsDay(this.now())}`;
     const ttl = this.expiringMetricKeys.has(key)
       ? undefined
       : RATE_LIMIT_METRICS_RETENTION_DAYS * 24 * 60 * 60;
-    const done = await this.safe(async () => {
-      await this.store.incrementMetric(key, field, ttl);
-      return true;
-    }, budget);
-    if (done && ttl !== undefined) this.expiringMetricKeys.add(key);
+    try {
+      await this.withTimeout(
+        () => this.store.incrementMetric(key, field, ttl),
+        Math.min(remaining, this.config.telemetryTimeoutMs),
+      );
+      // Só depois do sucesso: se falhar, a próxima escrita pede a expiração de novo.
+      if (ttl !== undefined) this.expiringMetricKeys.add(key);
+    } catch (error) {
+      this.metrics.telemetryFailures += 1;
+      const current = this.realNow();
+      if (current - this.telemetryLoggedAt >= TELEMETRY_LOG_INTERVAL_MS) {
+        this.telemetryLoggedAt = current;
+        const { name, code } = describeDatabaseError(error);
+        this.logger.warn(
+          '[ratelimit] falha ao gravar métricas; proteção não afetada:',
+          JSON.stringify({
+            event: 'telemetry_failure',
+            mode: this.config.mode,
+            name,
+            code,
+            telemetryFailures: this.metrics.telemetryFailures,
+          }),
+        );
+      }
+    }
+  }
+
+  /** Executa `operation` com prazo; rejeita com `RateLimitTimeout` quando o prazo acaba. */
+  private async withTimeout<T>(operation: () => Promise<T>, ms: number): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        operation(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(Object.assign(new Error('timeout'), { name: 'RateLimitTimeout' })),
+            ms,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /** Mede o tempo de uma etapa do limitador (as operações internas podem ser paralelas). */
@@ -344,17 +405,8 @@ export class RateLimiter {
       this.metrics.skippedOperations += 1;
       return undefined;
     }
-    let timer: NodeJS.Timeout | undefined;
     try {
-      return await Promise.race([
-        operation(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(Object.assign(new Error('timeout'), { name: 'RateLimitTimeout' })),
-            remaining,
-          );
-        }),
-      ]);
+      return await this.withTimeout(operation, remaining);
     } catch (error) {
       this.metrics.storeFailures += 1;
       const alreadyFailed = budget.failed;
@@ -387,8 +439,6 @@ export class RateLimiter {
         );
       }
       return undefined;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
 }

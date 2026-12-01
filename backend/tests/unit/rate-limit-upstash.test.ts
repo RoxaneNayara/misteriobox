@@ -6,6 +6,7 @@ import { MemoryRateLimitStore } from '../../src/security/rate-limit/store';
 import {
   GET_SCRIPT,
   INCREMENT_SCRIPT,
+  METRIC_WITH_TTL_SCRIPT,
   UpstashRateLimitStore,
   type RedisScriptClient,
 } from '../../src/security/rate-limit/upstash-store';
@@ -119,7 +120,6 @@ describe('Adaptador Upstash (cliente simulado)', () => {
       eval: vi.fn(async () => queue.shift()),
       del: vi.fn(async () => 1),
       hincrby: vi.fn(async () => 1),
-      expire: vi.fn(async () => 1),
     };
     return client as typeof client & RedisScriptClient;
   }
@@ -144,19 +144,24 @@ describe('Adaptador Upstash (cliente simulado)', () => {
     expect(client.eval).toHaveBeenCalledWith(GET_SCRIPT, ['k'], []);
   });
 
-  it('incrementMetric usa HINCRBY e só define a expiração quando pedido (R2)', async () => {
-    const client = fakeClient([]);
+  it('incrementMetric: HINCRBY simples; com expiração, um único script atômico (R2)', async () => {
+    const client = fakeClient([1]);
     const store = new UpstashRateLimitStore(client);
     await store.incrementMetric('mb:test:rl:metrics:2026-11-30', 'block:login-ip', 2_592_000);
     await store.incrementMetric('mb:test:rl:metrics:2026-11-30', 'block:login-ip');
-    expect(client.hincrby).toHaveBeenCalledTimes(2);
+    expect(client.eval).toHaveBeenCalledTimes(1);
+    expect(client.eval).toHaveBeenCalledWith(
+      METRIC_WITH_TTL_SCRIPT,
+      ['mb:test:rl:metrics:2026-11-30'],
+      ['block:login-ip', '2592000'],
+    );
+    expect(client.hincrby).toHaveBeenCalledTimes(1);
     expect(client.hincrby).toHaveBeenCalledWith(
       'mb:test:rl:metrics:2026-11-30',
       'block:login-ip',
       1,
     );
-    expect(client.expire).toHaveBeenCalledTimes(1);
-    expect(client.expire).toHaveBeenCalledWith('mb:test:rl:metrics:2026-11-30', 2_592_000);
+    expect(METRIC_WITH_TTL_SCRIPT).toMatch(/HINCRBY[\s\S]*EXPIRE/);
   });
 
   it('reset remove a chave com DEL', async () => {
@@ -189,7 +194,6 @@ describe('Adaptador Upstash (cliente simulado)', () => {
         ),
       del: () => Promise.reject(new Error('down')),
       hincrby: () => Promise.reject(new Error('down')),
-      expire: () => Promise.reject(new Error('down')),
     };
     const logger = { warn: vi.fn(), error: vi.fn() };
     const limiter = new RateLimiter(

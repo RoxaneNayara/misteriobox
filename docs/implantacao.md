@@ -384,23 +384,26 @@ sempre **sem dados pessoais** (sem e-mail, IP, chave, HMAC, URL ou token).
 
 **Eventos no log** (uma linha por evento: prefixo legível + JSON com `event`):
 
-| `event`           | Quando                                                        | Campos                                                       |
-| ----------------- | ------------------------------------------------------------- | ------------------------------------------------------------ |
-| `simulated_block` | Modo `log`: a tentativa seria recusada                        | `mode`, `bucket`, `retryAfterSeconds`                        |
-| `block`           | Modo `enforce`: tentativa recusada com `429`                  | `mode`, `bucket`, `retryAfterSeconds`                        |
-| `store_failure`   | Falha ou atraso do Redis (uma vez por requisição; fail-open)  | `mode`, `name`, `code`, `circuitOpenSeconds`                 |
-| `circuit_open`    | Disjuntor passa de fechado para aberto (uma vez por abertura) | `mode`, `circuitOpenSeconds`, `storeFailures` (da instância) |
+| `event`             | Quando                                                                             | Campos                                                       |
+| ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `simulated_block`   | Modo `log`: a tentativa seria recusada                                             | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `block`             | Modo `enforce`: tentativa recusada com `429`                                       | `mode`, `bucket`, `retryAfterSeconds`                        |
+| `store_failure`     | Falha ou atraso do Redis (uma vez por requisição; fail-open)                       | `mode`, `name`, `code`, `circuitOpenSeconds`                 |
+| `circuit_open`      | Disjuntor passa de fechado para aberto (uma vez por abertura)                      | `mode`, `circuitOpenSeconds`, `storeFailures` (da instância) |
+| `telemetry_failure` | Falha ou atraso ao gravar uma métrica (no máximo 1 linha por minuto por instância) | `mode`, `name`, `code`, `telemetryFailures` (da instância)   |
 
 **Contadores diários no Redis** (`RATE_LIMIT_METRICS`): hash `mb:<ambiente>:rl:metrics:AAAA-MM-DD`
-(data UTC), com **retenção de 30 dias** (a expiração é definida na primeira escrita do dia de cada
-instância).
+(data UTC), com **retenção de 30 dias**. Na primeira escrita do dia de cada instância, o incremento e
+a expiração vão num **único script atômico** (`HINCRBY` + `EXPIRE`): não existe hash incrementado
+sem expiração por falha entre os dois. Se a resposta se perder, a próxima escrita pede a expiração
+de novo.
 
-| Nível              | Campos                                                                                                                | Comandos extras (modelo de contagem)                                                                                                       |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `off`              | —                                                                                                                     | 0 (só os logs)                                                                                                                             |
-| `events` (padrão)  | `block:<contador>`, `simulated_block:<contador>`                                                                      | **+1 HINCRBY por decisão de bloqueio** (no máximo 2 por login em modo `log`); **0 no uso normal**                                          |
-| `full`             | os de `events` + `requests:<login\|register>:<faixa>` (`le50`, `le200`, `lt800`, `budget_exhausted`, `store_failure`) | os de `events` + **1 HINCRBY por login ou cadastro concluído**: cadastro 9 → 10 (+11%), login com falha 13 → 14 (+8%), login 9 → 10 (+11%) |
-| todos (exceto off) | —                                                                                                                     | +1 EXPIRE por instância e por dia, na primeira escrita                                                                                     |
+| Nível              | Campos                                                                                               | Comandos extras (modelo de contagem)                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `off`              | —                                                                                                    | 0 (só os logs)                                                                                                                             |
+| `events` (padrão)  | `block:<contador>`, `simulated_block:<contador>`                                                     | **+1 HINCRBY por decisão de bloqueio** (no máximo 2 por login em modo `log`); **0 no uso normal**                                          |
+| `full`             | os de `events` + `requests:<login\|register>:<faixa>` (`le50`, `le200`, `lt800`, `budget_exhausted`) | os de `events` + **1 HINCRBY por login ou cadastro concluído**: cadastro 9 → 10 (+11%), login com falha 13 → 14 (+8%), login 9 → 10 (+11%) |
+| todos (exceto off) | —                                                                                                    | Na 1ª escrita do dia por instância, o script `EVAL` + `HINCRBY` + `EXPIRE` (3) substitui o `HINCRBY` (1): +2 por instância e por dia       |
 
 Dimensionamento (cota gratuita de 500 mil comandos/mês):
 
@@ -414,8 +417,21 @@ Os valores vêm do modelo de contagem. O custo de `full` foi conferido contra Re
 cobrança efetiva deve ser conferida no painel do Upstash (critério E3).
 
 **Falhas do próprio Redis não podem ser registradas nele.** `store_failure` e `circuit_open`
-ficam apenas nos logs e nas métricas da instância. Falhas ao gravar uma métrica são tratadas como
-qualquer falha do armazenamento: fail-open dentro do orçamento de 800 ms e disjuntor.
+ficam apenas nos logs e nas métricas da instância.
+
+**Telemetria separada da proteção.** Uma falha **só** da gravação de métricas (`HINCRBY` ou o
+script com `EXPIRE`):
+
+- **não** abre o disjuntor e **não** marca a requisição como falha: a decisão (permitir, bloquear ou
+  simular) não muda, e a próxima tentativa passa normalmente pelo limitador;
+- respeita o orçamento de 800 ms e tem prazo próprio de **150 ms** (provisório), para não atrasar a
+  resposta tanto quanto as operações essenciais;
+- é registrada como `telemetry_failure`, só com tipo e código do erro, no máximo uma vez por minuto
+  por instância, com a contagem acumulada.
+
+A gravação de métricas é **pulada** quando o armazenamento essencial já falhou na requisição ou
+quando o disjuntor está aberto. As falhas das operações essenciais (contadores) mantêm o
+comportamento anterior: fail-open dentro do orçamento e disjuntor de 10 s.
 
 **Leitura:** `HGETALL mb:production:rl:metrics:AAAA-MM-DD` pelo console do Upstash, ou pela API
 REST com o token **somente leitura** do banco. Nunca cole o token em Issues, PRs ou logs.

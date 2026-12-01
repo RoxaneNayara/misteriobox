@@ -5,7 +5,12 @@ import {
   reportRateLimitConfig,
   type RateLimitConfig,
 } from '../../src/security/rate-limit/config';
-import { RateLimiter, latencyBand, metricsDay } from '../../src/security/rate-limit/limiter';
+import {
+  RateLimiter,
+  TELEMETRY_TIMEOUT_MS,
+  latencyBand,
+  metricsDay,
+} from '../../src/security/rate-limit/limiter';
 import { MemoryRateLimitStore, type RateLimitStore } from '../../src/security/rate-limit/store';
 
 /**
@@ -269,101 +274,219 @@ describe('Integração R1 + R2', () => {
       expect(spy).not.toHaveBeenCalled();
     }
   });
+});
 
-  it('falha ao gravar métricas nunca bloqueia indevidamente (fail-open)', async () => {
+/**
+ * Telemetria separada da proteção (revisão do #49): uma falha exclusiva das métricas (HINCRBY ou o
+ * script com EXPIRE) não abre o disjuntor, não marca a requisição como falha e não muda decisões.
+ */
+describe('R2 — falhas de telemetria isoladas da proteção principal', () => {
+  const LIMITED = {
+    register: {
+      ip: { max: 1, windowSeconds: 600 },
+      ipDaily: { max: 100, windowSeconds: 86400 },
+      email: { max: 5, windowSeconds: 3600 },
+    },
+  };
+
+  /** Contadores em memória funcionando; métricas falham conforme `fail` (null = sucesso). */
+  function telemetryFailing(fail: (ttl: number | undefined) => 'reject' | 'hang' | 'lost' | null) {
+    let real = 0;
     const store = new MemoryRateLimitStore(() => START);
-    store.incrementMetric = () => Promise.reject(new Error('métricas indisponíveis'));
-    const logger = { warn: vi.fn(), error: vi.fn() };
-    const config: RateLimitConfig = {
-      ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'log', RATE_LIMIT_KEY_SECRET: SECRET }, false),
-      metrics: 'full',
-      register: {
-        ip: { max: 1, windowSeconds: 600 },
-        ipDaily: { max: 100, windowSeconds: 86400 },
-        email: { max: 5, windowSeconds: 3600 },
-      },
+    const increment = vi.spyOn(store, 'increment');
+    const original = store.incrementMetric.bind(store);
+    const metricCalls: Array<number | undefined> = [];
+    store.incrementMetric = async (key, field, ttl) => {
+      metricCalls.push(ttl);
+      const mode = fail(ttl);
+      if (mode === 'reject') {
+        throw Object.assign(new Error(`HINCRBY recusado ${IP} ${EMAIL} token-SENSIVEL`), {
+          name: 'UpstashError',
+        });
+      }
+      if (mode === 'hang') return new Promise<void>(() => undefined);
+      await original(key, field, ttl);
+      // 'lost': o script executou no Redis, mas a resposta se perdeu (falha de rede).
+      if (mode === 'lost') throw Object.assign(new Error('fetch failed'), { name: 'TypeError' });
     };
-    // Modo log: acima do limite, a gravação do evento falha e a requisição segue.
-    const logLimiter = new RateLimiter(config, store, () => START, logger);
-    await logLimiter.checkRegisterRequest(IP);
-    expect((await logLimiter.checkRegisterRequest(IP)).allowed).toBe(true);
-
-    // Modo enforce: a falha de métricas no fim de uma requisição permitida não gera 429 depois.
-    const failingMetrics = new MemoryRateLimitStore(() => START);
-    failingMetrics.incrementMetric = () => Promise.reject(new Error('métricas indisponíveis'));
-    const enforcing = new RateLimiter(
-      { ...config, mode: 'enforce' },
-      failingMetrics,
-      () => START,
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const limiter = (overrides: Partial<RateLimitConfig> = {}) =>
+      new RateLimiter(
+        {
+          ...loadRateLimitConfig(
+            { RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET },
+            false,
+          ),
+          metrics: 'full',
+          ...LIMITED,
+          ...overrides,
+        },
+        store,
+        () => START,
+        logger,
+        () => real,
+      );
+    const lines = () =>
+      [...logger.warn.mock.calls, ...logger.error.mock.calls].map((call) => call.join(' '));
+    return {
+      store,
+      increment,
+      metricCalls,
       logger,
-    );
-    const budget = enforcing.startBudget();
-    expect((await enforcing.checkRegisterRequest('198.51.100.1', budget)).allowed).toBe(true);
-    await enforcing.finishRequest('register', budget); // falha aqui
-    // Requisições seguintes de outros IPs continuam aceitas (disjuntor aberto = fail-open).
-    for (const other of ['198.51.100.2', '198.51.100.3', '198.51.100.4']) {
-      expect((await enforcing.checkRegisterRequest(other)).allowed).toBe(true);
-    }
-    expect(enforcing.metrics.blocked).toBe(0);
-    expect(enforcing.metrics.storeFailures).toBe(1);
+      lines,
+      limiter,
+      advanceReal: (ms: number) => (real += ms),
+    };
+  }
+
+  it('falha em HINCRBY: disjuntor fechado, nenhuma falha essencial e a próxima tentativa passa pelo limitador', async () => {
+    const t = telemetryFailing((ttl) => (ttl === undefined ? 'reject' : null));
+    const limiter = t.limiter();
+    // 1ª: permitida; a métrica do fim da requisição grava com TTL (sucesso).
+    let budget = limiter.startBudget();
+    expect((await limiter.checkRegisterRequest(IP, budget)).allowed).toBe(true);
+    await limiter.finishRequest('register', budget);
+    // 2ª: acima do limite → bloqueio; a métrica do bloqueio (HINCRBY, sem TTL) falha.
+    budget = limiter.startBudget();
+    const blocked = await limiter.checkRegisterRequest(IP, budget);
+    expect(blocked.allowed).toBe(false);
+    expect(budget.failed).toBe(false);
+    expect(limiter.metrics.telemetryFailures).toBe(1);
+    expect(limiter.metrics.storeFailures).toBe(0);
+    expect(limiter.metrics.circuitOpenings).toBe(0);
+
+    // Próxima tentativa: o armazenamento essencial é consultado (sem disjuntor) e a decisão vale.
+    const before = t.increment.mock.calls.length;
+    const again = await limiter.checkRegisterRequest(IP);
+    expect(t.increment.mock.calls.length).toBe(before + 2);
+    expect(again.allowed).toBe(false);
+    // Outro IP continua aceito normalmente.
+    expect((await limiter.checkRegisterRequest('198.51.100.200')).allowed).toBe(true);
+    expect(limiter.metrics.skippedOperations).toBe(0);
   });
 
-  it('gravação de métricas lenta respeita o orçamento total da requisição (tempo real)', async () => {
+  it('falha no script com EXPIRE (1ª escrita do dia): proteção intacta e a próxima escrita pede a expiração de novo', async () => {
+    let first = true;
+    const t = telemetryFailing((ttl) => {
+      if (ttl !== undefined && first) {
+        first = false;
+        return 'reject';
+      }
+      return null;
+    });
+    const limiter = t.limiter({ mode: 'log' });
+    await limiter.checkRegisterRequest(IP);
+    expect((await limiter.checkRegisterRequest(IP)).allowed).toBe(true); // simulado; escrita falha
+    expect((await limiter.checkRegisterRequest(IP)).allowed).toBe(true); // nova escrita, com TTL
+    expect((await limiter.checkRegisterRequest(IP)).allowed).toBe(true); // TTL já definido
+    expect(t.metricCalls).toEqual([RETENTION_SECONDS, RETENTION_SECONDS, undefined]);
+    expect(t.store.readMetrics(DAY_KEY)).toEqual({
+      fields: { 'simulated_block:register-ip': 2 },
+      expiresAt: START + RETENTION_SECONDS * 1000,
+    });
+    expect(limiter.metrics.storeFailures).toBe(0);
+  });
+
+  it('resposta perdida depois de executar o script: a expiração é pedida de novo e fica definida', async () => {
+    let first = true;
+    const t = telemetryFailing((ttl) => {
+      if (ttl !== undefined && first) {
+        first = false;
+        return 'lost';
+      }
+      return null;
+    });
+    const limiter = t.limiter({ mode: 'log' });
+    await limiter.finishRequest('login', limiter.startBudget());
+    await limiter.finishRequest('login', limiter.startBudget());
+    await limiter.finishRequest('login', limiter.startBudget());
+    expect(t.metricCalls).toEqual([RETENTION_SECONDS, RETENTION_SECONDS, undefined]);
+    expect(t.store.readMetrics(DAY_KEY)?.expiresAt).toBe(START + RETENTION_SECONDS * 1000);
+    expect(limiter.metrics.telemetryFailures).toBe(1);
+  });
+
+  it('log seguro e limitado: uma linha telemetry_failure por minuto por instância, sem dados pessoais', async () => {
+    const t = telemetryFailing(() => 'reject');
+    const limiter = t.limiter({ mode: 'log' });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await limiter.finishRequest('login', limiter.startBudget());
+    }
+    expect(limiter.metrics.telemetryFailures).toBe(5);
+    let telemetry = t.lines().filter((line) => line.includes('telemetry_failure'));
+    expect(telemetry).toHaveLength(1);
+    expect(JSON.parse(telemetry[0].slice(telemetry[0].indexOf('{')))).toEqual({
+      event: 'telemetry_failure',
+      mode: 'log',
+      name: 'UpstashError',
+      telemetryFailures: 1,
+    });
+    t.advanceReal(60_000);
+    await limiter.finishRequest('login', limiter.startBudget());
+    telemetry = t.lines().filter((line) => line.includes('telemetry_failure'));
+    expect(telemetry).toHaveLength(2);
+    expect(telemetry[1]).toContain('"telemetryFailures":6');
+    // Nenhuma linha de falha essencial nem de disjuntor; nada de IP, e-mail ou credenciais.
+    expect(t.lines().some((line) => /store_failure|circuit_open/.test(line))).toBe(false);
+    for (const line of t.lines())
+      expect(line).not.toMatch(/198\.51|detetive|SENSIVEL|HINCRBY recusado/i);
+  });
+});
+
+describe('R2 — orçamento de tempo com telemetria lenta (tempo real)', () => {
+  it('a gravação lenta é cortada em TELEMETRY_TIMEOUT_MS, sem marcar falha e sem pular as operações seguintes', async () => {
     const store = new MemoryRateLimitStore();
     store.incrementMetric = () => new Promise(() => undefined); // nunca responde
-    const config: RateLimitConfig = {
-      ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET }, false),
-      metrics: 'full',
-      timeoutMs: 60,
-      register: {
-        ip: { max: 1, windowSeconds: 600 },
-        ipDaily: { max: 100, windowSeconds: 86400 },
-        email: { max: 5, windowSeconds: 3600 },
+    const increment = vi.spyOn(store, 'increment');
+    const limiter = new RateLimiter(
+      {
+        ...loadRateLimitConfig(
+          { RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_KEY_SECRET: SECRET },
+          false,
+        ),
+        metrics: 'full',
+        timeoutMs: 800,
+        register: {
+          ip: { max: 1, windowSeconds: 600 },
+          ipDaily: { max: 100, windowSeconds: 86400 },
+          email: { max: 5, windowSeconds: 3600 },
+        },
       },
-    };
-    const limiter = new RateLimiter(config, store, Date.now, { warn: vi.fn(), error: vi.fn() });
+      store,
+      Date.now,
+      { warn: vi.fn(), error: vi.fn() },
+    );
     await limiter.checkRegisterRequest(IP);
-    const started = performance.now();
     const budget = limiter.startBudget();
-    const decision = await limiter.checkRegisterRequest(IP, budget); // bloqueio + evento que trava
+    const started = performance.now();
+    const decision = await limiter.checkRegisterRequest(IP, budget); // bloqueio + métrica travada
+    const afterBlock = performance.now() - started;
+    expect(decision.allowed).toBe(false);
+    expect(afterBlock).toBeGreaterThanOrEqual(TELEMETRY_TIMEOUT_MS - 20);
+    expect(afterBlock).toBeLessThan(TELEMETRY_TIMEOUT_MS + 150);
+    expect(budget.failed).toBe(false);
+    // A operação essencial seguinte da mesma requisição ainda é executada.
+    const callsBefore = increment.mock.calls.length;
     await limiter.checkRegisterEmail(EMAIL, budget);
-    await limiter.finishRequest('register', budget);
-    const elapsed = performance.now() - started;
-    expect(decision.allowed).toBe(false); // o bloqueio real não depende da métrica
-    expect(elapsed).toBeLessThan(60 + 150);
-    expect(budget.failed).toBe(true);
+    expect(increment.mock.calls.length).toBe(callsBefore + 1);
+    expect(limiter.metrics.telemetryFailures).toBe(1);
+    expect(limiter.metrics.storeFailures).toBe(0);
   });
 
-  it('expiração de 30 dias: se a expiração falhar, a próxima escrita tenta de novo', async () => {
-    const store = new MemoryRateLimitStore(() => START);
-    const calls: Array<number | undefined> = [];
-    let failNextTtl = true;
-    const original = store.incrementMetric.bind(store);
-    store.incrementMetric = async (key, field, ttl) => {
-      calls.push(ttl);
-      if (ttl !== undefined && failNextTtl) {
-        failNextTtl = false;
-        await original(key, field); // HINCRBY gravou, EXPIRE falhou
-        throw new Error('expire falhou');
-      }
-      return original(key, field, ttl);
-    };
-    let real = 0;
+  it('com orçamento menor que TELEMETRY_TIMEOUT_MS, vale o orçamento', async () => {
+    const store = new MemoryRateLimitStore();
+    store.incrementMetric = () => new Promise(() => undefined);
     const limiter = new RateLimiter(
       {
         ...loadRateLimitConfig({ RATE_LIMIT_MODE: 'log', RATE_LIMIT_KEY_SECRET: SECRET }, false),
         metrics: 'full',
+        timeoutMs: 40,
       },
       store,
-      () => START,
+      Date.now,
       { warn: vi.fn(), error: vi.fn() },
-      () => real,
     );
+    const started = performance.now();
     await limiter.finishRequest('login', limiter.startBudget());
-    real += limiter.config.circuitOpenSeconds * 1000 + 1; // disjuntor fecha
-    await limiter.finishRequest('login', limiter.startBudget());
-    await limiter.finishRequest('login', limiter.startBudget());
-    expect(calls).toEqual([RETENTION_SECONDS, RETENTION_SECONDS, undefined]);
-    expect(store.readMetrics(DAY_KEY)?.expiresAt).toBe(START + RETENTION_SECONDS * 1000);
+    expect(performance.now() - started).toBeLessThan(40 + 150);
   });
 });
