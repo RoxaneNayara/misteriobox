@@ -506,8 +506,9 @@ components:
     TooManyRequests:
       description: |
         Muitas tentativas (`RATE_LIMITED`, Issue #41). Só ocorre quando o limitador de login e
-        cadastro está ativo (`RATE_LIMIT_MODE=enforce`); por padrão ele está desativado. A
-        mensagem é genérica e não indica qual limite foi atingido.
+        cadastro está em `RATE_LIMIT_MODE=enforce`. O padrão é `off`, e a produção está em `log`
+        (conta, mas não bloqueia) desde 01/12/2026. A mensagem é genérica e não indica qual
+        limite foi atingido.
       headers:
         Retry-After:
           description: Segundos até a próxima tentativa ser aceita.
