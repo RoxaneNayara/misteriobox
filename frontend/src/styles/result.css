@@ -328,11 +328,13 @@
 .report__footer .button--primary {
   color: var(--color-gold-bright);
   background: var(--color-ink);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  --button-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 
-.report__footer .button--primary:hover {
-  color: var(--color-paper);
+@media (hover: hover) {
+  .report__footer .button--primary:hover:not(:disabled, [aria-disabled='true']) {
+    color: var(--color-paper);
+  }
 }
 
 @media (max-width: 640px) {
