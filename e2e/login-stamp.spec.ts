@@ -122,6 +122,67 @@ test.describe('Carimbo "Acesso restrito" do login (Issue #52)', () => {
     expectSameBox(animated, resting);
   });
 
+  for (const width of [1280, 360]) {
+    test(`em ${width}px, fica dentro do cartão e longe do título em todos os quadros`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.goto('/login');
+      await expect(page.locator(STAMP)).toBeVisible();
+
+      // Percorre a animação a cada 5 ms e calcula os 4 cantos do carimbo já transformado.
+      const result = await page.locator(STAMP).evaluate((element) => {
+        const stamp = element as HTMLElement;
+        const card = stamp.closest('.auth-card') as HTMLElement;
+        const cardRect = card.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('login-title')!);
+        const titleLines = [...range.getClientRects()].map((r) => ({
+          left: r.left - cardRect.left,
+          right: r.right - cardRect.left,
+          top: r.top - cardRect.top,
+          bottom: r.bottom - cardRect.top,
+        }));
+        const [animation] = stamp.getAnimations();
+        animation.pause();
+        const delay = Number(animation.effect!.getTiming().delay);
+        const duration = Number(animation.effect!.getComputedTiming().duration);
+        const failures: string[] = [];
+        for (let t = 0; t <= duration; t += 5) {
+          animation.currentTime = delay + t;
+          const matrix = new DOMMatrix(getComputedStyle(stamp).transform);
+          const w = stamp.offsetWidth;
+          const h = stamp.offsetHeight;
+          const cx = stamp.offsetLeft + w / 2;
+          const cy = stamp.offsetTop + h / 2;
+          const corners = [
+            [-w / 2, -h / 2],
+            [w / 2, -h / 2],
+            [w / 2, h / 2],
+            [-w / 2, h / 2],
+          ].map(([x, y]) => matrix.transformPoint(new DOMPoint(x, y)));
+          const left = cx + Math.min(...corners.map((p) => p.x));
+          const right = cx + Math.max(...corners.map((p) => p.x));
+          const top = cy + Math.min(...corners.map((p) => p.y));
+          const bottom = cy + Math.max(...corners.map((p) => p.y));
+          if (left < 0 || top < 0 || right > card.offsetWidth || bottom > card.offsetHeight) {
+            failures.push(`${t} ms: fora do cartão`);
+          }
+          const overTitle = titleLines.some(
+            (line) =>
+              left < line.right && right > line.left && top < line.bottom && bottom > line.top,
+          );
+          if (overTitle) failures.push(`${t} ms: sobre o título`);
+        }
+        animation.finish();
+        return failures;
+      });
+
+      expect(result).toEqual([]);
+    });
+  }
+
   test('com redução de movimento, o carimbo já aparece estático', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/login');
