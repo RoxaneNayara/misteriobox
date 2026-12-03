@@ -770,9 +770,11 @@ falhas) está em [docs/implantacao.md](docs/implantacao.md).
 - Logout sem revogação no servidor: um token copiado antes do logout vale até expirar (no máximo
   30 min sem renovação).
 - O limitador de tentativas de login e cadastro (Issue #41), com armazenamento compartilhado no
-  Upstash Redis e aviso acessível de `429` na interface, está implementado, mas **desativado por
-  padrão e não ativado em produção** (sem banco Upstash nem variáveis cadastradas). A ativação em
-  fases (`off` → `log` → `enforce`), os critérios e o rollback estão em
+  Upstash Redis e aviso acessível de `429` na interface, está em **modo de observação (`log`) em
+  produção desde 01/12/2026**: as tentativas são contadas, mas **ainda não são bloqueadas**. O
+  padrão do código continua `off` (Preview, local e testes). As métricas estão em `events`; a
+  mudança para `full` foi aprovada e ainda não foi aplicada. A ativação em fases
+  (`off` → `log` → `enforce`), o registro do que já foi executado, os critérios e o rollback estão em
   [`docs/rate-limit-ativacao.md`](docs/rate-limit-ativacao.md).
 - Não há exclusão de conta pelo próprio jogador nem backup automático
   do banco no plano gratuito do Atlas.

@@ -1,9 +1,13 @@
 # Limitador de tentativas: prontidão, ativação controlada e rollback (Issue #41)
 
-> **Estado em produção: DESATIVADO.** Este documento descreve como ativar o limitador com
-> segurança. Nada nele foi executado em produção. Nenhum recurso Upstash foi criado e nenhuma
-> variável da Vercel foi alterada. O limitador só estará ativo depois que a responsável concluir as
-> fases abaixo e confirmar a ativação.
+> **Estado em produção (desde 01/12/2026): modo `log`, sem bloqueios reais.** O limitador está
+> conectado ao Upstash Redis e conta as tentativas de login e cadastro, mas **não responde `429`**
+> a ninguém. A observação mínima de 7 dias começou em 01/12/2026. A passagem para `enforce` depende
+> dos critérios E1 a E6 (seção 4) e de aprovação explícita da responsável. Evidências na
+> [Issue #41](https://github.com/RoxaneNayara/misteriobox/issues/41).
+>
+> As fases da seção 4 continuam aqui como **instruções**, porque também servem para a passagem a
+> `enforce` e para o rollback. O que já foi executado está nos blocos **Registro de execução**.
 
 Referência técnica (limites, desenho, consumo estimado): [`implantacao.md` §7.1](implantacao.md#71-limitador-de-tentativas-de-login-e-cadastro-issue-41).
 
@@ -22,17 +26,29 @@ Referência técnica (limites, desenho, consumo estimado): [`implantacao.md` §7
 | Configuração inválida não derruba a API publicada; proteção desativada sinalizada no log, sem valores (R1)                                        | `config.ts`, `index.ts`                       | 4A — #48   |
 | Eventos estruturados e métricas diárias no Redis (30 dias), com a telemetria isolada da proteção e incremento + expiração num script atômico (R2) | `limiter.ts`, `upstash-store.ts`, `config.ts` | 4A — #49   |
 
-### Desativado
+### Em produção (confirmado em 01/12/2026)
 
-- `RATE_LIMIT_MODE` não está definido em nenhum ambiente da Vercel, então vale o padrão `off`: os guardas apenas seguem adiante e nenhuma conexão com o Redis é aberta.
-- Preview, desenvolvimento local, testes e CI também usam `off`. Só os testes do limitador instalam uma instância própria.
+Configuração confirmada pela responsável nos Runtime Logs da Vercel e no painel do Upstash
+([registro na #41](https://github.com/RoxaneNayara/misteriobox/issues/41#issuecomment-7324755763)):
+
+| Item                         | Valor                                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Ambiente                     | Production (Vercel)                                                                                                         |
+| Banco                        | `misteriobox-rate-limit`, Upstash Redis Free, região `us-east-1` (N. Virginia)                                              |
+| Linha de configuração no log | `status: active`, `requestedMode: log`, `effectiveMode: log`, `store: upstash`, `metrics: events`                           |
+| `RATE_LIMIT_METRICS`         | **`events`** (confirmado). `full` está **aprovado** para uma próxima alteração controlada, **ainda não aplicada** (seção 2) |
+| Bloqueio real (`429`)        | **Não**: o modo `log` só conta e registra                                                                                   |
+
+- Preview, desenvolvimento local, testes e CI continuam em `off`. Só os testes do limitador
+  instalam uma instância própria.
 
 ### Depende de ação manual da responsável
 
-1. Criar a conta e um banco Redis gratuito no Upstash.
-2. Cadastrar as variáveis na Vercel (somente em **Production**).
-3. Fazer os novos deploys de cada fase.
-4. Observar o modo `log` e autorizar a passagem para `enforce`.
+1. ~~Criar a conta e um banco Redis gratuito no Upstash.~~ Concluído até 01/12/2026.
+2. ~~Cadastrar as variáveis na Vercel (somente em **Production**).~~ Concluído até 01/12/2026.
+3. Fazer os novos deploys de cada fase. Feito para o modo `log`; falta o de `RATE_LIMIT_METRICS=full`
+   e, depois da aprovação, o de `enforce`.
+4. Observar o modo `log` (em andamento desde 01/12/2026) e autorizar a passagem para `enforce`.
 
 **Atenção:** no Upstash, **adicionar um meio de pagamento converte automaticamente os bancos
 gratuitos da conta para o plano pago por uso**. Não cadastre cartão sem decisão explícita.
@@ -47,6 +63,32 @@ gratuitos da conta para o plano pago por uso**. Não cadastre cartão sem decis�
 | `RATE_LIMIT_KEY_SECRET`    | `openssl rand -hex 32` (64 caracteres)                    | Exclusivo do limitador; **não** reutilizar o `JWT_SECRET`                                                 |
 | `RATE_LIMIT_MODE`          | `off` → `log` → `enforce`                                 | Muda por fase (ver seção 4)                                                                               |
 | `RATE_LIMIT_METRICS`       | `full` na fase 2 (recomendado); depois `events` ou `full` | Ausente vale `events`. `full` mede requisições e latência (critérios E2 a E4), com +8% a +11% de comandos |
+
+**`RATE_LIMIT_METRICS` em produção:** hoje está em **`events`**, confirmado no log de 01/12/2026. A
+mudança para `full` foi **aprovada** em 03/12/2026 para uma próxima alteração controlada e **ainda
+não foi aplicada**. Até lá, o E2 conta só com a latência do painel do Upstash e com as ocorrências
+de `RateLimitTimeout`, e a verificação de coerência do E3 não é possível (ver
+[E3 em detalhe](#e3-em-detalhe-requisições-comandos-estimados-e-consumo-efetivo)).
+
+Procedimento da alteração controlada (feito pela responsável):
+
+1. Em Production, cadastrar só `RATE_LIMIT_METRICS=full`, sem mudar o `RATE_LIMIT_MODE`, e fazer
+   novo deploy.
+2. Conferir o status Ready e, nos logs, `effectiveMode: log` e `metrics: full`, sem
+   `CONFIGURAÇÃO INVÁLIDA`.
+3. Rodar o smoke test somente leitura (8/8).
+4. Fazer um login real e conferir:
+   - no Upstash, um aumento de cerca de 12 comandos (9 do login e 3 da 1ª escrita de métricas do
+     dia);
+   - `HGETALL` da chave do dia com `requests:login:<faixa>`;
+   - `TTL` da chave perto de 2.592.000 s;
+   - nenhum `telemetry_failure` nos logs.
+5. Rollback: voltar para `events` (ou remover a variável) e fazer novo deploy. A proteção não muda
+   em nenhum dos dois sentidos.
+
+Impacto estimado na cota: +1 comando por login ou cadastro concluído, mais 2 comandos por instância
+por dia. Isso dá cerca de +3 mil comandos/mês a cada 100 logins ou cadastros por dia. Os números
+vêm do modelo de contagem; o consumo efetivo é conferido no painel (E3).
 
 Os limites ficam nos padrões aprovados; só mudam se a observação justificar. **Preview:** não
 cadastrar essas variáveis no Preview (o plano gratuito tem um banco só, e o Preview dividiria a cota).
@@ -90,6 +132,13 @@ Detalhes e dimensionamento: [`implantacao.md` §7.1](implantacao.md#observabilid
 - [x] R1 (#48), R2 (#49) e R3 (#47) integrados (concluído em 01/12/2026).
 - [ ] Teste manual do aviso de `429` com leitor de tela (VoiceOver ou NVDA), localmente, com resposta simulada.
 
+> **Registro de execução.**
+>
+> - Correção da tipagem da decisão do limitador no build da Vercel e verificação de tipos estrita e
+>   bloqueante no CI: #50, integrado em 01/12/2026 ([registro](https://github.com/RoxaneNayara/misteriobox/issues/41#issuecomment-7321035081)). A CI
+>   do #50 passou com os 14 testes com Redis real.
+> - O teste manual com leitor de tela não foi registrado na #41 e continua pendente.
+
 ### Fase 1 — conexão preparada, limitador desligado
 
 1. Criar o banco gratuito no Upstash, na região mais próxima da função da Vercel (Settings → Functions → Function Region; ver [`implantacao.md` §3](implantacao.md#3-configuração-do-projeto-na-vercel-)).
@@ -105,6 +154,11 @@ Detalhes e dimensionamento: [`implantacao.md` §7.1](implantacao.md#observabilid
 
 Com `off`, nenhuma conexão é aberta. A verificação do item 5 confere a **forma** das variáveis
 (segredo, URL `https`, presença do token), não a conexão: credencial errada só aparece na fase 2.
+
+> **Registro de execução.** O banco foi criado e as variáveis foram cadastradas em Production pela
+> responsável até 01/12/2026: `misteriobox-rate-limit`, Upstash Redis Free, `us-east-1`. A passagem
+> intermediária por `off` com as variáveis cadastradas (itens 2 a 5) não foi registrada
+> separadamente na #41. A conexão foi comprovada diretamente na fase 2.
 
 ### Fase 2 — modo `log` (conta e registra, sem bloquear ninguém)
 
@@ -125,18 +179,40 @@ Com `off`, nenhuma conexão é aberta. A verificação do item 5 confere a **for
 **Proibido nesta fase:** testes de força bruta ou de carga contra a produção. Para ver um `429`
 real, use o ambiente local ou o emulador.
 
+> **Registro de execução (fase 2 em andamento).**
+>
+> | Data       | Etapa                                            | Resultado                                                                                                                                                             | Evidência                                                                            |
+> | ---------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+> | 01/12/2026 | `RATE_LIMIT_MODE=log` e novo deploy              | Deploy Ready. Log com `status: active`, `requestedMode: log`, `effectiveMode: log`, `store: upstash`, `metrics: events`; sem `CONFIGURAÇÃO INVÁLIDA`                  | [#41](https://github.com/RoxaneNayara/misteriobox/issues/41#issuecomment-7324755763) |
+> | 01/12/2026 | Um login real da responsável                     | Login e histórico funcionando. Upstash passou de 0 para 9 comandos (1 KB transferido, 104 bytes armazenados, US$ 0,00), o que comprova que o limitador chega ao Redis | [#41](https://github.com/RoxaneNayara/misteriobox/issues/41#issuecomment-7324755763) |
+> | 03/12/2026 | Smoke test somente leitura (`main` em `27143e5`) | **8/8**, mais a verificação recomendada de `/assets`, sem avisos                                                                                                      | [#41](https://github.com/RoxaneNayara/misteriobox/issues/41#issuecomment-7383736286) |
+>
+> Itens do checklist acima **ainda não registrados**:
+>
+> - logs sem `armazenamento indisponível`, `circuit_open` e `telemetry_failure`;
+> - nomes dos comandos (`EVAL`, `HINCRBY`, `DEL`) no painel;
+> - `HGETALL` e `TTL` da chave diária de métricas. Com `metrics: events`, a chave só existe nos dias
+>   com bloqueio simulado: resposta vazia e `TTL` -2 significam "nenhum bloqueio simulado no dia",
+>   e não falha.
+>
+> O smoke test logo após o deploy de 01/12 não foi registrado; o de 03/12 cobre a disponibilidade
+> do jogo.
+>
+> A mudança para `RATE_LIMIT_METRICS=full` foi aprovada e ainda não foi aplicada (seção 2).
+
 ### Critérios objetivos para autorizar `enforce`
 
-Todos precisam ser atendidos e registrados na Issue #41:
+Todos precisam ser atendidos e registrados na Issue #41. A coluna **Situação** vale para
+03/12/2026.
 
-| #   | Critério                                                                                                                                                                                                                         | Como verificar                                                                       |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| E1  | ≥ 7 dias em `log` sem incidente do jogo                                                                                                                                                                                          | Histórico de deploys; smoke test somente leitura 8/8 ao fim do período               |
-| E2  | Redis estável: nenhum `armazenamento indisponível` nas janelas observadas; nenhum `ERR max requests limit exceeded`; latência dentro dos limites **provisórios** de [E2 em detalhe](#e2-em-detalhe-latência-limites-provisórios) | Logs da Vercel; painel do Upstash                                                    |
-| E3  | Consumo **efetivo contabilizado pelo Upstash**, projetado para 30 dias, ≤ 50% da cota gratuita (≤ 250 mil comandos/mês), e coerente com a estimativa                                                                             | Ver [E3 em detalhe](#e3-em-detalhe-requisições-comandos-estimados-e-consumo-efetivo) |
-| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`                                                                                        | Contadores diários `simulated_block:*` (seção 3) e logs                              |
-| E5  | Aviso acima de 15 min tratado (seção 6, R3)                                                                                                                                                                                      | **Atendido:** #47 integrado em 30/11/2026                                            |
-| E6  | Aprovação explícita da responsável                                                                                                                                                                                               | Comentário na Issue #41                                                              |
+| #   | Critério                                                                                                                                                                                                                         | Como verificar                                                                       | Situação em 03/12/2026                                                                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| E1  | ≥ 7 dias em `log` sem incidente do jogo                                                                                                                                                                                          | Histórico de deploys; smoke test somente leitura 8/8 ao fim do período               | **Pendente:** observação iniciada em 01/12/2026 (fim não antes de 08/12); smoke 8/8 em 03/12, falta o do fim |
+| E2  | Redis estável: nenhum `armazenamento indisponível` nas janelas observadas; nenhum `ERR max requests limit exceeded`; latência dentro dos limites **provisórios** de [E2 em detalhe](#e2-em-detalhe-latência-limites-provisórios) | Logs da Vercel; painel do Upstash                                                    | **Pendente:** sem leitura de logs nem de latência registrada; com `events`, só a latência do painel          |
+| E3  | Consumo **efetivo contabilizado pelo Upstash**, projetado para 30 dias, ≤ 50% da cota gratuita (≤ 250 mil comandos/mês), e coerente com a estimativa                                                                             | Ver [E3 em detalhe](#e3-em-detalhe-requisições-comandos-estimados-e-consumo-efetivo) | **Pendente:** só a leitura inicial (9 comandos em 01/12); a coerência depende de `full`                      |
+| E4  | Bloqueios simulados explicáveis: nenhum em horários de uso normal ou de evento conhecido. Se houver, aumentar o limite antes de `enforce`                                                                                        | Contadores diários `simulated_block:*` (seção 3) e logs                              | **Pendente**                                                                                                 |
+| E5  | Aviso acima de 15 min tratado (seção 6, R3)                                                                                                                                                                                      | #47 integrado em 30/11/2026                                                          | **Atendido**                                                                                                 |
+| E6  | Aprovação explícita da responsável                                                                                                                                                                                               | Comentário na Issue #41                                                              | **Pendente:** só depois de E1 a E4                                                                           |
 
 #### E2 em detalhe: latência (limites provisórios)
 
@@ -199,7 +275,7 @@ do período. Até essa confirmação, o critério usa o consumo efetivo.
    caso, o E3 só é atendido com `RATE_LIMIT_METRICS=full`, ou com uma decisão explícita da
    responsável de aceitar apenas o limite de 250 mil.
 
-### Fase 3 — `enforce`
+### Fase 3 — `enforce` (não iniciada)
 
 1. `RATE_LIMIT_MODE=enforce` e novo deploy.
 2. Smoke test somente leitura e um login real da responsável.
@@ -220,6 +296,10 @@ do período. Até essa confirmação, o critério usa o consumo efetivo.
 | Jogadores reclamando de "Aguarde um pouco" em `enforce`                                                                        | Limite baixo para o uso real (ex.: IP compartilhado)                                                                       | `RATE_LIMIT_MODE=log` + novo deploy; ajustar o limite; reavaliar                                                                                                      |
 
 ## 6. Riscos reavaliados e recomendações
+
+**Risco que continua aberto em `log`:** tentativas repetidas de senha ainda **não são
+bloqueadas** em produção. Elas só são contadas (`simulated_block`). Esse risco só é mitigado com
+`enforce`, depois de E1 a E6. Os riscos residuais abaixo continuam válidos.
 
 | #   | Risco                                                                   | Avaliação                                                                                              | Recomendação                                                                                                                                                                                                                                                                  |
 | --- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

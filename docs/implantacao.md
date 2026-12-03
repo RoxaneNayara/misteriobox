@@ -331,11 +331,17 @@ localmente**. Validar primeiro numa **prévia** (banco `misteriobox-preview`):
 
 **Estado:** núcleo (etapa 1), adaptador Upstash Redis (etapa 2), aviso de `429` no frontend
 (etapa 3), espera acima de 15 min (R3, #47), configuração inválida sem derrubar a API (R1, #48)
-e eventos estruturados com métricas diárias (R2, #49) implementados; limitador **desativado em produção** (`RATE_LIMIT_MODE` não cadastrado →
-padrão `off`). Nenhum banco Upstash foi criado e nenhuma variável foi cadastrada na Vercel. A
-ativação controlada (fases `off` → `log` → `enforce`), os critérios objetivos para o bloqueio, a
-observabilidade, os riscos reavaliados e o rollback estão em
-[**`rate-limit-ativacao.md`**](rate-limit-ativacao.md) (etapa 4A).
+e eventos estruturados com métricas diárias (R2, #49) estão implementados.
+
+**Em produção desde 01/12/2026: modo `log`, sem bloqueios reais.** O limitador usa o banco
+Upstash `misteriobox-rate-limit` (plano gratuito, `us-east-1`) e roda com `RATE_LIMIT_METRICS=events`.
+A mudança para `full` foi aprovada e ainda não foi aplicada. A observação mínima de 7 dias está em
+andamento. O smoke test somente leitura passou 8/8 em 03/12/2026. Preview, local, testes e CI
+continuam em `off`.
+
+A ativação controlada (fases `off` → `log` → `enforce`), o registro do que já foi executado, a
+situação dos critérios E1 a E6, a observabilidade, os riscos e o rollback estão em
+[**`rate-limit-ativacao.md`**](rate-limit-ativacao.md).
 
 | Endpoint | Chave                  | Limite inicial                                       | O que conta                        |
 | -------- | ---------------------- | ---------------------------------------------------- | ---------------------------------- |
@@ -498,8 +504,9 @@ O plano gratuito permite um banco por conta; recomenda-se manter o Preview com o
 
 ### Ativação (somente com aprovação)
 
-Ainda **não executada**. O passo a passo em fases — variáveis cadastradas com `off`, depois `log` por
-no mínimo 7 dias, critérios E1–E6 e só então `enforce` — e o rollback estão em
+**Modo `log` ativo em produção desde 01/12/2026; `enforce` ainda não executado.** O passo a
+passo em fases — variáveis cadastradas com `off`, depois `log` por no mínimo 7 dias, critérios
+E1–E6 e só então `enforce` — o registro de execução e o rollback estão em
 [`rate-limit-ativacao.md`](rate-limit-ativacao.md). **Atenção:** no Upstash, cadastrar um meio de
 pagamento converte automaticamente os bancos gratuitos para o plano pago por uso.
 

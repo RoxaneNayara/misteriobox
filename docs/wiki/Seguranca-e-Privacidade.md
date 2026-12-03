@@ -96,7 +96,7 @@ repetida periodicamente.
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Acesso de rede do Atlas liberado para qualquer IP (`0.0.0.0/0`)             | Proteção depende das credenciais do usuário do banco e do TLS; risco aceito em 27/11/2026, para revisão futura |
 | Logout sem revogação do token no servidor                                   | Um token copiado vale até expirar (no máximo 30 min sem renovação)                                             |
-| Limitador de tentativas de login e cadastro desativado em produção          | Implementado (Issue #41), mas ainda não ativado: tentativas repetidas de senha não são bloqueadas              |
+| Limitador de tentativas de login e cadastro ainda sem bloqueio em produção  | Em modo `log` desde 01/12/2026 (Issue #41): as tentativas repetidas são contadas, mas não são bloqueadas       |
 | Cadastro informa quando um e-mail já existe (`409`)                         | Permite descobrir se um e-mail tem conta                                                                       |
 | `403` para investigação existente de outro jogador e `404` para inexistente | Permite inferir que um identificador existe (nenhum dado é exposto)                                            |
 | Sem exclusão de conta pelo jogador nem política de retenção automatizada    | A exclusão depende de ação manual no banco                                                                     |
@@ -109,8 +109,9 @@ Estas melhorias **ainda não estão implementadas**:
 
 - Exclusão de conta pelo próprio jogador, com remoção das tentativas associadas, e política de
   retenção documentada.
-- Ativação controlada do limitador de tentativas já implementado (primeiro só registrando, depois
-  bloqueando), conforme `docs/rate-limit-ativacao.md`; resposta genérica no cadastro (Issue #42).
+- Bloqueio efetivo (`enforce`) do limitador de tentativas, que está só registrando (`log`) desde
+  01/12/2026, depois da observação e da aprovação previstas em `docs/rate-limit-ativacao.md`;
+  resposta genérica no cadastro (Issue #42).
 - Cabeçalhos de segurança (incluindo Content Security Policy) no site e na API.
 - Estatísticas agregadas sem identificação de jogadores, se forem criadas estatísticas globais.
 - Restrição de rede do Atlas a endereços fixos, caso a hospedagem passe a oferecê-los.
