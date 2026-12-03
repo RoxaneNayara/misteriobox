@@ -66,7 +66,11 @@ export function LoginPage() {
   return (
     <AuthScene>
       <section className="auth-card dossier" aria-labelledby="login-title">
-        <p className="dossier__stamp" aria-hidden="true">
+        <p
+          className="dossier__stamp dossier__stamp--press"
+          aria-hidden="true"
+          data-testid="login-stamp"
+        >
           Acesso restrito
         </p>
         <h1 id="login-title" className="auth-card__title">

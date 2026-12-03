@@ -325,6 +325,11 @@
   opacity: 0.85;
 }
 
+/* Issue #52: carimbo de entrada (login). Decorativo: nunca captura cliques nem cobre o formulário. */
+.dossier__stamp--press {
+  pointer-events: none;
+}
+
 /* ---------- Formulários ---------- */
 
 .form {
